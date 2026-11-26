@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import re
+from pathlib import Path
 from typing import Any
 
-from fastapi import APIRouter, HTTPException, Request, Response
+from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile
 
 from app.db import utc_now
 from app.models import (
@@ -15,7 +16,7 @@ from app.models import (
     SectionItemUpdate,
     VoiceSpeakRequest,
 )
-from app.services.voice import list_available_voices, synthesize_character_speech
+from app.services.voice import list_available_voices, list_piper_models, synthesize_character_speech, transcribe_audio
 
 router = APIRouter(prefix="/api", tags=["sections-and-voice"])
 
@@ -192,14 +193,17 @@ def delete_section_item(item_id: int, request: Request) -> dict[str, Any]:
 @router.get("/voice/voices")
 def get_voices(request: Request) -> dict[str, Any]:
     s = request.app.state.db.get_settings_map()
+    piper_models = list_piper_models()
+    default_engine = "piper" if piper_models else s.get("voice_engine", "sapi")
+    default_voice = piper_models[0]["name"] if piper_models else s.get("voice_name", "Microsoft David Desktop")
     return {
         "voices": list_available_voices(),
         "character_profile": {
             "label": "J.A.R.V.I.S. — Male, Middle-Aged Character",
-            "voice_name": s.get("voice_name", "Microsoft David Desktop"),
+            "voice_name": s.get("voice_name") or default_voice,
             "pitch": int(s.get("voice_pitch", "-3")),
             "rate": int(s.get("voice_rate", "-1")),
-            "engine": s.get("voice_engine", "sapi"),
+            "engine": s.get("voice_engine") or default_engine,
             "auto_speak": s.get("voice_auto_speak", "true") == "true",
         },
     }
@@ -208,7 +212,9 @@ def get_voices(request: Request) -> dict[str, Any]:
 @router.post("/voice/speak")
 def speak_text(payload: VoiceSpeakRequest, request: Request) -> Response:
     s = request.app.state.db.get_settings_map()
-    voice_name = payload.voice_name or s.get("voice_name", "Microsoft David Desktop")
+    piper_models = list_piper_models()
+    engine = s.get("voice_engine") or ("piper" if piper_models else "sapi")
+    voice_name = payload.voice_name or s.get("voice_name") or (piper_models[0]["name"] if piper_models else "Microsoft David Desktop")
     pitch = payload.pitch if payload.pitch is not None else int(s.get("voice_pitch", "-3"))
     rate = payload.rate if payload.rate is not None else int(s.get("voice_rate", "-1"))
     try:
@@ -217,7 +223,19 @@ def speak_text(payload: VoiceSpeakRequest, request: Request) -> Response:
             voice_name=voice_name,
             pitch=pitch,
             rate=rate,
+            engine=engine,
         )
     except Exception as exc:
         raise HTTPException(status_code=500, detail=f"TTS synthesis failed: {exc}") from exc
     return Response(content=wav_bytes, media_type="audio/wav")
+
+
+@router.post("/voice/transcribe")
+async def transcribe_voice(audio: UploadFile = File(...)) -> dict[str, str]:
+    raw = await audio.read()
+    suffix = Path(audio.filename or "recording.webm").suffix or ".webm"
+    try:
+        text = transcribe_audio(raw, suffix=suffix)
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"Transcription failed: {exc}") from exc
+    return {"text": text}

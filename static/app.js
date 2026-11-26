@@ -13,13 +13,15 @@ const state = {
   handsFreeLoop: false,
   isListening: false,
   voiceSettings: {
-    engine: "sapi",
-    voice_name: "Microsoft David Desktop",
+    engine: "piper",
+    voice_name: "en_US-hfc_male-medium",
     pitch: -3,
     rate: -1,
   },
   currentAudio: null,
-  recognition: null,
+  mediaRecorder: null,
+  audioChunks: [],
+  mediaStream: null,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -97,7 +99,7 @@ async function speakCharacterVoice(text, onDone) {
     if (onDone) onDone();
   };
 
-  if (state.voiceSettings.engine === "sapi") {
+  if (state.voiceSettings.engine === "piper" || state.voiceSettings.engine === "sapi") {
     try {
       const res = await fetch("/api/voice/speak", {
         method: "POST",
@@ -146,64 +148,80 @@ async function speakCharacterVoice(text, onDone) {
   }
 }
 
-function initSpeechRecognition() {
-  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
-  if (!SR) return null;
-  const rec = new SR();
-  rec.lang = "en-US";
-  rec.interimResults = true;
-  rec.continuous = false;
-
-  rec.onstart = () => {
-    state.isListening = true;
-    $("#voiceMicBtn").classList.add("listening");
-    $("#voiceMicLabel").textContent = "Listening...";
-    setVoiceHudState("listening", "Listening...", "Speak your command clearly.");
-  };
-
-  rec.onresult = (event) => {
-    let transcript = "";
-    for (let i = event.resultIndex; i < event.results.length; i++) {
-      transcript += event.results[i][0].transcript;
-    }
-    $("#chatInput").value = transcript;
-    if (event.results[event.results.length - 1].isFinal) {
-      handleVoiceCommand(transcript.trim());
-    }
-  };
-
-  rec.onerror = (ev) => {
-    state.isListening = false;
-    $("#voiceMicBtn").classList.remove("listening");
-    $("#voiceMicLabel").textContent = "Speak";
-    if (ev.error !== "no-speech" && ev.error !== "aborted") {
-      toast(`Voice mic: ${ev.error}`);
-    }
-    setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Click Speak to talk.");
-  };
-
-  rec.onend = () => {
-    state.isListening = false;
-    $("#voiceMicBtn").classList.remove("listening");
-    $("#voiceMicLabel").textContent = "Speak";
-  };
-
-  return rec;
-}
-
-function toggleVoiceMic() {
-  if (!state.recognition) state.recognition = initSpeechRecognition();
-  if (!state.recognition) {
-    toast("Browser Speech Recognition not supported here. Try Chrome or Edge.");
+async function toggleVoiceMic() {
+  if (state.isListening && state.mediaRecorder) {
+    state.mediaRecorder.stop();
     return;
   }
-  if (state.isListening) {
-    state.recognition.stop();
-  } else {
-    stopSpeaking();
-    try {
-      state.recognition.start();
-    } catch (_) {}
+
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    toast("Microphone access unavailable in this browser context.");
+    return;
+  }
+
+  stopSpeaking();
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
+    state.mediaStream = stream;
+    state.audioChunks = [];
+
+    const mimeType = MediaRecorder.isTypeSupported("audio/webm;codecs=opus")
+      ? "audio/webm;codecs=opus"
+      : (MediaRecorder.isTypeSupported("audio/webm") ? "audio/webm" : "");
+    const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
+    state.mediaRecorder = recorder;
+
+    recorder.ondataavailable = (ev) => {
+      if (ev.data && ev.data.size > 0) state.audioChunks.push(ev.data);
+    };
+
+    recorder.onstart = () => {
+      state.isListening = true;
+      $("#voiceMicBtn").classList.add("listening");
+      $("#voiceMicLabel").textContent = "Stop & Send";
+      setVoiceHudState("listening", "Listening (Local Whisper)...", "Speak clearly, then click Stop & Send.");
+    };
+
+    recorder.onstop = async () => {
+      state.isListening = false;
+      $("#voiceMicBtn").classList.remove("listening");
+      $("#voiceMicLabel").textContent = "Speak";
+      if (state.mediaStream) {
+        state.mediaStream.getTracks().forEach((t) => t.stop());
+        state.mediaStream = null;
+      }
+
+      const blob = new Blob(state.audioChunks, { type: recorder.mimeType || "audio/webm" });
+      if (blob.size < 400) {
+        setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "No audio captured.");
+        return;
+      }
+
+      setVoiceHudState("thinking", "Transcribing locally...", "Running Faster-Whisper on your voice...");
+      try {
+        const fd = new FormData();
+        fd.append("audio", blob, "voice.webm");
+        const res = await fetch("/api/voice/transcribe", { method: "POST", body: fd });
+        if (!res.ok) throw new Error("Local transcription failed");
+        const data = await res.json();
+        const transcript = (data.text || "").trim();
+        if (!transcript) {
+          toast("Didn't catch any speech. Try again.");
+          setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Click Speak to talk.");
+          return;
+        }
+        $("#chatInput").value = transcript;
+        await handleVoiceCommand(transcript);
+      } catch (err) {
+        toast(err.message);
+        setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Transcription error.");
+      }
+    };
+
+    recorder.start();
+  } catch (err) {
+    toast(`Mic permission error: ${err.message}`);
+    setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Allow microphone access to use voice.");
   }
 }
 

@@ -1,13 +1,26 @@
-"""Male, middle-aged character AI Text-to-Speech service using Windows SAPI."""
+"""Local AI Voice Pipeline: Faster-Whisper STT + Piper Neural Male Voice + SAPI fallback."""
 
 from __future__ import annotations
 
 import html
+import io
 import os
 import re
 import tempfile
+import threading
+import wave
 from pathlib import Path
 from typing import Any
+
+from app.config import BASE_DIR
+
+VOICE_MODELS_DIR = BASE_DIR / "models" / "voice"
+
+_whisper_lock = threading.Lock()
+_whisper_model: Any = None
+
+_piper_lock = threading.Lock()
+_piper_cache: dict[str, Any] = {}
 
 
 def clean_speech_text(text: str) -> str:
@@ -21,9 +34,27 @@ def clean_speech_text(text: str) -> str:
     return cleaned[:2000]
 
 
+def list_piper_models() -> list[dict[str, str]]:
+    """Discover local Piper .onnx voice models inside models/voice/."""
+    if not VOICE_MODELS_DIR.exists():
+        return []
+    models = []
+    for onnx in sorted(VOICE_MODELS_DIR.glob("*.onnx")):
+        models.append(
+            {
+                "name": onnx.stem,
+                "path": str(onnx),
+                "engine": "piper",
+                "gender": "Male" if "male" in onnx.stem.lower() or "alan" in onnx.stem.lower() or "ryan" in onnx.stem.lower() else "Neural",
+                "age": "Adult",
+            }
+        )
+    return models
+
+
 def list_available_voices() -> list[dict[str, str]]:
-    """List installed Windows SAPI voices, highlighting male adult character voices."""
-    voices: list[dict[str, str]] = []
+    """List local Piper neural voices and installed Windows SAPI voices."""
+    voices = list_piper_models()
     try:
         import pythoncom
         import win32com.client
@@ -33,8 +64,8 @@ def list_available_voices() -> list[dict[str, str]]:
             speaker = win32com.client.Dispatch("SAPI.SpVoice")
             for token in speaker.GetVoices():
                 desc = token.GetDescription()
-                gender = "Male" if "david" in desc.lower() or "male" in desc.lower() or "george" in desc.lower() or "mark" in desc.lower() else "Female"
-                voices.append({"name": desc, "gender": gender, "age": "Adult"})
+                gender = "Male" if any(k in desc.lower() for k in ("david", "male", "george", "mark")) else "Female"
+                voices.append({"name": desc, "engine": "sapi", "gender": gender, "age": "Adult"})
         finally:
             pythoncom.CoUninitialize()
     except Exception:
@@ -42,17 +73,74 @@ def list_available_voices() -> list[dict[str, str]]:
     return voices
 
 
-def synthesize_character_speech(
-    text: str,
-    voice_name: str = "Microsoft David Desktop",
-    pitch: int = -3,
-    rate: int = -1,
-) -> bytes:
-    """Synthesize a calm, middle-aged male character voice WAV buffer via SAPI."""
-    spoken = clean_speech_text(text)
-    if not spoken:
-        return b""
+def _get_whisper_model() -> Any:
+    global _whisper_model
+    if _whisper_model is not None:
+        return _whisper_model
+    with _whisper_lock:
+        if _whisper_model is None:
+            from faster_whisper import WhisperModel
 
+            _whisper_model = WhisperModel("base.en", device="cpu", compute_type="int8")
+    return _whisper_model
+
+
+def transcribe_audio(audio_bytes: bytes, suffix: str = ".webm") -> str:
+    """Transcribe recorded microphone audio locally using Faster-Whisper."""
+    if not audio_bytes:
+        return ""
+    model = _get_whisper_model()
+    fd, tmp_path = tempfile.mkstemp(suffix=suffix or ".webm")
+    os.close(fd)
+    try:
+        Path(tmp_path).write_bytes(audio_bytes)
+        segments, _ = model.transcribe(tmp_path, beam_size=1, vad_filter=True)
+        text = " ".join(seg.text.strip() for seg in segments if seg.text.strip())
+        return text.strip()
+    finally:
+        try:
+            os.remove(tmp_path)
+        except OSError:
+            pass
+
+
+def _get_piper_voice(voice_name: str | None = None) -> Any | None:
+    models = list_piper_models()
+    if not models:
+        return None
+    chosen = models[0]
+    if voice_name:
+        for m in models:
+            if voice_name.lower() in m["name"].lower():
+                chosen = m
+                break
+    key = chosen["path"]
+    if key in _piper_cache:
+        return _piper_cache[key]
+    with _piper_lock:
+        if key not in _piper_cache:
+            from piper.voice import PiperVoice
+
+            _piper_cache[key] = PiperVoice.load(key)
+    return _piper_cache[key]
+
+
+def _synthesize_piper_wav(text: str, voice_name: str | None, rate: int) -> bytes | None:
+    voice = _get_piper_voice(voice_name)
+    if voice is None:
+        return None
+    from piper.config import SynthesisConfig
+
+    # Map rate (-5..5) to Piper length_scale (>1 slower/measured, <1 faster)
+    length_scale = max(0.75, min(1.35, 1.0 - (int(rate) * 0.05)))
+    syn_cfg = SynthesisConfig(length_scale=length_scale)
+    buf = io.BytesIO()
+    with wave.open(buf, "wb") as wav_file:
+        voice.synthesize_wav(text, wav_file, syn_config=syn_cfg)
+    return buf.getvalue()
+
+
+def _synthesize_sapi_wav(text: str, voice_name: str, pitch: int, rate: int) -> bytes:
     import pythoncom
     import win32com.client
 
@@ -61,7 +149,6 @@ def synthesize_character_speech(
     pythoncom.CoInitialize()
     try:
         speaker = win32com.client.Dispatch("SAPI.SpVoice")
-        # Prefer requested male adult voice, fallback to any male voice
         selected = None
         for token in speaker.GetVoices():
             desc = token.GetDescription()
@@ -77,12 +164,10 @@ def synthesize_character_speech(
         speaker.Volume = 100
 
         stream = win32com.client.Dispatch("SAPI.SpFileStream")
-        # SSFMCreateForWrite = 3
         stream.Open(tmp_path, 3, False)
         speaker.AudioOutputStream = stream
         try:
-            # SVSFlagsAsync = 0, SVSFIsXML = 8
-            escaped = html.escape(spoken)
+            escaped = html.escape(text)
             ssml = f'<pitch absmiddle="{int(pitch)}">{escaped}</pitch>'
             speaker.Speak(ssml, 8)
         finally:
@@ -95,3 +180,23 @@ def synthesize_character_speech(
             os.remove(tmp_path)
         except OSError:
             pass
+
+
+def synthesize_character_speech(
+    text: str,
+    voice_name: str = "en_US-hfc_male-medium",
+    pitch: int = -3,
+    rate: int = -1,
+    engine: str = "piper",
+) -> bytes:
+    """Synthesize a calm, middle-aged male character voice WAV buffer (Piper neural or SAPI)."""
+    spoken = clean_speech_text(text)
+    if not spoken:
+        return b""
+
+    if engine == "piper":
+        wav_bytes = _synthesize_piper_wav(spoken, voice_name, rate=rate)
+        if wav_bytes:
+            return wav_bytes
+
+    return _synthesize_sapi_wav(spoken, voice_name=voice_name, pitch=pitch, rate=rate)

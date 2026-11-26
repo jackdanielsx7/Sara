@@ -227,6 +227,14 @@ class JarvisTestSuite(unittest.TestCase):
         self.assertEqual(tts_res.headers["content-type"], "audio/wav")
         self.assertTrue(tts_res.content.startswith(b"RIFF"))
 
+        with patch("app.routers.sections.transcribe_audio", return_value="list my open tasks"):
+            stt_res = self.client.post(
+                "/api/voice/transcribe",
+                files={"audio": ("voice.webm", b"fake-audio-bytes", "audio/webm")},
+            )
+        self.assertEqual(stt_res.status_code, 200)
+        self.assertEqual(stt_res.json()["text"], "list my open tasks")
+
 
 if __name__ == "__main__":
     unittest.main()

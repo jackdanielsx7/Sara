@@ -32,6 +32,9 @@ data/*.db-wal
 data/*.db-shm
 *.log
 
+# Large local voice model weights
+models/voice/*.onnx
+
 # Environment variables
 .env
 
