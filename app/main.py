@@ -59,7 +59,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "voice_name": "en_US-hfc_male-medium",
             "voice_pitch": "-3",
             "voice_rate": "-1",
-            "voice_auto_speak": "true",
+            "voice_auto_speak": "false",
         }
     )
 

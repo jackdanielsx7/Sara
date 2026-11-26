@@ -9,7 +9,7 @@ const state = {
   projects: [],
   tasks: [],
   sections: [],
-  autoSpeak: true,
+  autoSpeak: false,
   handsFreeLoop: false,
   isListening: false,
   voiceSettings: {
@@ -269,9 +269,6 @@ async function refreshHealth() {
     const h = await api("/api/health");
     const online = h.ollama?.connected;
     $("#reactorRing").classList.toggle("offline", !online);
-    $("#miniCpu").textContent = `${h.system.cpu_percent}%`;
-    $("#miniRam").textContent = `${h.system.memory_percent}%`;
-    $("#miniModel").textContent = h.active_model;
 
     const pending = h.counts.pending_approvals || 0;
     $("#pendingCount").textContent = String(pending);
@@ -476,14 +473,17 @@ async function sendChatMessage(text, fromVoice = false) {
     appendMessageBubble("assistant", res.reply, res.tool_events || [], res.model_used);
     await Promise.all([loadConversations(), loadApprovals(), loadCustomSections(), refreshHealth()]);
 
-    if (state.autoSpeak || fromVoice) {
+    if (state.autoSpeak) {
       await speakCharacterVoice(res.reply, () => {
         if (state.handsFreeLoop && !state.isListening) {
           toggleVoiceMic();
         }
       });
     } else {
-      setVoiceHudState("idle", "SARA AGENT Voice Ready", "Male, Middle-Aged Character Voice active.");
+      setVoiceHudState("idle", "SARA AGENT Voice Ready", "Select any message text to read aloud, or click Speak.");
+      if (state.handsFreeLoop && !state.isListening) {
+        toggleVoiceMic();
+      }
     }
   } catch (err) {
     toast(err.message);
@@ -578,10 +578,10 @@ async function loadSettings() {
   $("#settingPersona").value = s.persona_prompt || "";
   $("#settingWorkspaceRoot").value = s.workspace_root || "";
 
-  state.autoSpeak = (s.voice_auto_speak ?? "true") === "true";
+  state.autoSpeak = (s.voice_auto_speak ?? "false") === "true";
   $("#settingAutoSpeak").checked = state.autoSpeak;
   $("#autoSpeakBtn").classList.toggle("active", state.autoSpeak);
-  $("#autoSpeakBtn").textContent = state.autoSpeak ? "🔊 Voice ON" : "🔇 Muted";
+  $("#autoSpeakBtn").textContent = state.autoSpeak ? "🔊 Auto-Read ON" : "🔇 Manual Read";
 
   state.voiceSettings = {
     engine: s.voice_engine || "piper",
@@ -732,7 +732,8 @@ function bindEvents() {
   $("#autoSpeakBtn").addEventListener("click", () => {
     state.autoSpeak = !state.autoSpeak;
     $("#autoSpeakBtn").classList.toggle("active", state.autoSpeak);
-    $("#autoSpeakBtn").textContent = state.autoSpeak ? "🔊 Voice ON" : "🔇 Muted";
+    $("#autoSpeakBtn").textContent = state.autoSpeak ? "🔊 Auto-Read ON" : "🔇 Manual Read";
+    $("#settingAutoSpeak").checked = state.autoSpeak;
   });
 
   $("#newChatBtn").addEventListener("click", () => {
@@ -909,9 +910,64 @@ function bindEvents() {
   });
 }
 
+function setupSelectionReadPopup() {
+  const popup = $("#selectionReadPopup");
+  const chatBox = $("#chatMessages");
+  let selectedText = "";
+
+  const hidePopup = () => {
+    popup.classList.add("hidden");
+    selectedText = "";
+  };
+
+  const checkSelection = () => {
+    const sel = window.getSelection();
+    const text = (sel ? sel.toString() : "").trim();
+    if (!text || !sel.rangeCount) {
+      hidePopup();
+      return;
+    }
+    const anchor = sel.anchorNode;
+    if (!anchor || !chatBox.contains(anchor)) {
+      hidePopup();
+      return;
+    }
+    const rect = sel.getRangeAt(0).getBoundingClientRect();
+    if (!rect || (rect.width === 0 && rect.height === 0)) {
+      hidePopup();
+      return;
+    }
+    selectedText = text;
+    popup.style.left = `${Math.max(12, Math.min(window.innerWidth - 150, rect.left + rect.width / 2 - 65))}px`;
+    popup.style.top = `${Math.max(12, rect.top - 42)}px`;
+    popup.classList.remove("hidden");
+  };
+
+  chatBox.addEventListener("mouseup", () => setTimeout(checkSelection, 10));
+  chatBox.addEventListener("keyup", () => setTimeout(checkSelection, 10));
+
+  popup.addEventListener("mousedown", (e) => {
+    e.preventDefault();
+  });
+
+  popup.addEventListener("click", () => {
+    const textToRead = selectedText;
+    hidePopup();
+    window.getSelection()?.removeAllRanges();
+    if (textToRead) speakCharacterVoice(textToRead);
+  });
+
+  document.addEventListener("mousedown", (e) => {
+    if (e.target !== popup && !chatBox.contains(e.target)) {
+      hidePopup();
+    }
+  });
+}
+
 async function init() {
   bindEvents();
   setupModals();
+  setupSelectionReadPopup();
   await Promise.all([
     refreshHealth(),
     loadProjectFilterOptions(),

@@ -54,12 +54,6 @@
         </div>
         <div id="conversationList" class="conversation-list"></div>
       </div>
-
-      <div class="telemetry-mini">
-        <div class="telemetry-row"><span>CPU</span><span id="miniCpu">--%</span></div>
-        <div class="telemetry-row"><span>RAM</span><span id="miniRam">--%</span></div>
-        <div class="telemetry-row"><span>Model</span><span id="miniModel" class="mono">--</span></div>
-      </div>
     </aside>
 
     <!-- Main Workspace -->
@@ -85,8 +79,8 @@
           <button id="voiceLoopBtn" class="btn-secondary" title="Hands-Free Continuous Voice Mode">
             ∞ Hands-Free
           </button>
-          <button id="autoSpeakBtn" class="mini-btn active" title="Toggle Auto-Speak Replies">
-            🔊 Voice ON
+          <button id="autoSpeakBtn" class="mini-btn" title="Toggle Auto-Read Replies">
+            🔇 Manual Read
           </button>
           <button id="stopAudioBtn" class="mini-btn hidden" title="Stop Speaking">⏹</button>
           <button id="pendingBadgeBtn" class="pill-btn hidden">
@@ -246,8 +240,8 @@
               </label>
             </div>
             <label class="checkbox-row">
-              <input id="settingAutoSpeak" type="checkbox" checked />
-              <span>Automatically speak SARA AGENT replies aloud</span>
+              <input id="settingAutoSpeak" type="checkbox" />
+              <span>Automatically read SARA AGENT replies aloud</span>
             </label>
             <div class="form-actions">
               <button type="submit" class="btn-primary">Save Voice Settings</button>
@@ -336,6 +330,7 @@
     </div>
   </div>
 
+  <button id="selectionReadPopup" class="selection-read-popup hidden" type="button">🔊 Read Selection</button>
   <div id="toastContainer" class="toast-container"></div>
   <script src="/static/app.js"></script>
 </body>
