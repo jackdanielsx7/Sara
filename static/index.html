@@ -34,13 +34,13 @@
         </button>
       </nav>
 
-      <!-- User's Personal Custom Sections -->
-      <div class="sidebar-section" style="flex:1;">
+      <!-- ChatGPT-style Sessions & + New Chat -->
+      <div class="sidebar-section" style="flex:1;min-height:0;display:flex;flex-direction:column;">
         <div class="section-header">
-          <span class="section-label">My Sections</span>
-          <button id="openNewSectionBtn" class="mini-btn">+ Create</button>
+          <span class="section-label">Sessions</span>
+          <button id="sidebarNewChatBtn" class="mini-btn">+ New Chat</button>
         </div>
-        <div id="customSectionsNav" class="custom-sections-nav"></div>
+        <div id="sidebarSessionsList" class="conversation-list" style="flex:1;max-height:none;"></div>
       </div>
 
       <div class="sidebar-section">

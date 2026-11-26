@@ -4,10 +4,11 @@ from __future__ import annotations
 
 import json
 from datetime import datetime, timezone
-from typing import Any
+from typing import Any, Iterator
 
 import psutil
 from fastapi import APIRouter, HTTPException, Request
+from fastapi.responses import StreamingResponse
 
 from app.config import settings
 from app.db import utc_now
@@ -66,6 +67,29 @@ def chat(payload: ChatRequest, request: Request) -> dict[str, Any]:
         project_id=payload.project_id,
         model_override=payload.model,
     )
+
+
+@router.post("/chat/stream")
+def chat_stream(payload: ChatRequest, request: Request) -> StreamingResponse:
+    agent = request.app.state.agent
+
+    def event_stream() -> Iterator[str]:
+        result = agent.handle_chat(
+            user_message=payload.message,
+            conversation_id=payload.conversation_id,
+            project_id=payload.project_id,
+            model_override=payload.model,
+        )
+        yield f"data: {json.dumps({'type': 'meta', 'conversation_id': result['conversation_id'], 'model_used': result['model_used'], 'tool_events': result.get('tool_events', [])})}\n\n"
+        reply = result.get("reply") or ""
+        # Stream smoothly in small word chunks for responsive ChatGPT-like rendering
+        words = reply.split(" ")
+        for i in range(0, len(words), 3):
+            chunk = " ".join(words[i : i + 3]) + (" " if i + 3 < len(words) else "")
+            yield f"data: {json.dumps({'type': 'token', 'text': chunk})}\n\n"
+        yield f"data: {json.dumps({'type': 'done', 'reply': reply})}\n\n"
+
+    return StreamingResponse(event_stream(), media_type="text/event-stream")
 
 
 @router.get("/conversations")

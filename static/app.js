@@ -292,6 +292,7 @@ async function loadProjectFilterOptions() {
 async function loadCustomSections() {
   state.sections = await api("/api/sections");
   const nav = $("#customSectionsNav");
+  if (!nav) return;
   nav.innerHTML = state.sections.map((s) => `
     <button class="nav-btn ${state.activeView === "custom-section" && state.activeSectionId === s.id ? "active" : ""}" data-sec-id="${s.id}">
       <span style="color:${escapeHtml(s.color)}">${escapeHtml(s.icon)}</span>
@@ -385,6 +386,18 @@ async function loadConversations() {
 }
 
 function renderSessionsList() {
+  const sidebarList = $("#sidebarSessionsList");
+  if (sidebarList) {
+    sidebarList.innerHTML = _cachedConversations.map((c) => `
+      <button class="conv-item ${c.id === state.activeConversationId ? "active" : ""}" data-sidebar-sid="${c.id}">
+        ${escapeHtml(c.title)}
+      </button>
+    `).join("") || `<div class="muted" style="font-size:12px;padding:4px 8px;">No chats yet.</div>`;
+    sidebarList.querySelectorAll("button[data-sidebar-sid]").forEach((btn) => {
+      btn.addEventListener("click", () => openConversation(Number(btn.dataset.sidebarSid)));
+    });
+  }
+
   const list = $("#sessionsManagerList");
   if (!list) return;
   const query = ($("#sessionSearchInput")?.value || "").trim().toLowerCase();
@@ -515,33 +528,89 @@ async function sendChatMessage(text, fromVoice = false) {
   appendMessageBubble("user", trimmed);
   $("#chatInput").value = "";
   $("#sendChatBtn").disabled = true;
-  setVoiceHudState("thinking", "Processing...", "Executing SARA AGENT tools & model...");
+  setVoiceHudState("thinking", "Processing...", "SARA AGENT is responding...");
+
+  const container = $("#chatMessages");
+  const liveBubble = document.createElement("div");
+  liveBubble.className = "msg-bubble msg-assistant";
+  const textEl = document.createElement("div");
+  textEl.textContent = "Thinking...";
+  liveBubble.appendChild(textEl);
+  container.appendChild(liveBubble);
+  container.scrollTop = container.scrollHeight;
+
+  let fullReply = "";
+  let metaInfo = {};
+
   try {
-    const res = await api("/api/chat", {
+    const res = await fetch("/api/chat/stream", {
       method: "POST",
+      headers: { "Content-Type": "application/json" },
       body: JSON.stringify({
         message: trimmed,
         conversation_id: state.activeConversationId,
         project_id: state.activeProjectId,
       }),
     });
-    state.activeConversationId = res.conversation_id;
-    appendMessageBubble("assistant", res.reply, res.tool_events || [], res.model_used);
-    await Promise.all([loadConversations(), loadApprovals(), loadCustomSections(), refreshHealth()]);
+    if (!res.ok || !res.body) throw new Error("Chat request failed");
+
+    const reader = res.body.getReader();
+    const decoder = new TextDecoder();
+    let buffer = "";
+    let started = false;
+
+    while (true) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      buffer += decoder.decode(value, { stream: true });
+      const lines = buffer.split("\n\n");
+      buffer = lines.pop() || "";
+      for (const block of lines) {
+        if (!block.startsWith("data: ")) continue;
+        const ev = JSON.parse(block.slice(6));
+        if (ev.type === "meta") {
+          metaInfo = ev;
+          state.activeConversationId = ev.conversation_id;
+        } else if (ev.type === "token") {
+          if (!started) {
+            textEl.textContent = "";
+            started = true;
+          }
+          fullReply += ev.text;
+          textEl.textContent = fullReply;
+          container.scrollTop = container.scrollHeight;
+        } else if (ev.type === "done") {
+          fullReply = ev.reply || fullReply;
+          textEl.textContent = fullReply;
+        }
+      }
+    }
+
+    const meta = document.createElement("div");
+    meta.className = "msg-meta";
+    if (metaInfo.model_used) meta.innerHTML += `<span><code>${escapeHtml(metaInfo.model_used)}</code></span>`;
+    (metaInfo.tool_events || []).forEach((t) => {
+      meta.innerHTML += `<span class="tool-pill">${escapeHtml(t.tool_name)}</span>`;
+    });
+    const replayBtn = document.createElement("button");
+    replayBtn.className = "mini-btn";
+    replayBtn.textContent = "🔊 Speak";
+    replayBtn.onclick = () => speakCharacterVoice(fullReply);
+    meta.appendChild(replayBtn);
+    liveBubble.appendChild(meta);
+
+    await Promise.all([loadConversations(), loadApprovals(), refreshHealth()]);
 
     if (state.autoSpeak) {
-      await speakCharacterVoice(res.reply, () => {
-        if (state.handsFreeLoop && !state.isListening) {
-          toggleVoiceMic();
-        }
+      await speakCharacterVoice(fullReply, () => {
+        if (state.handsFreeLoop && !state.isListening) toggleVoiceMic();
       });
     } else {
       setVoiceHudState("idle", "SARA AGENT Voice Ready", "Select any message text to read aloud, or click Speak.");
-      if (state.handsFreeLoop && !state.isListening) {
-        toggleVoiceMic();
-      }
+      if (state.handsFreeLoop && !state.isListening) toggleVoiceMic();
     }
   } catch (err) {
+    liveBubble.remove();
     toast(err.message);
     setVoiceHudState("idle", "SARA AGENT Voice Ready", "Error occurred.");
   } finally {
@@ -698,7 +767,7 @@ function setupModals() {
   $("#closeModalBtn").addEventListener("click", closeModal);
   $("#modalOverlay").addEventListener("click", (e) => { if (e.target === $("#modalOverlay")) closeModal(); });
 
-  $("#openNewSectionBtn").addEventListener("click", () => {
+  $("#openNewSectionBtn")?.addEventListener("click", () => {
     openModal("Create Personal Section", `
       <form id="newSectionForm" class="form-stack">
         <label><span>Section Name</span><input name="name" type="text" placeholder="e.g., Daily Routine, Study Hub, Ideas" required /></label>
@@ -794,12 +863,15 @@ function bindEvents() {
 
   $("#sessionSearchInput")?.addEventListener("input", renderSessionsList);
 
-  $("#newChatBtn").addEventListener("click", () => {
+  const startFreshChat = () => {
     state.activeConversationId = null;
     $("#chatMessages").innerHTML = `<div class="welcome-card"><h2>New Session Ready</h2><p>Speak or type your next command.</p></div>`;
     loadConversations();
     switchView("chat");
-  });
+  };
+
+  $("#newChatBtn").addEventListener("click", startFreshChat);
+  $("#sidebarNewChatBtn")?.addEventListener("click", startFreshChat);
 
   $("#chatForm").addEventListener("submit", (e) => { e.preventDefault(); sendChatMessage($("#chatInput").value); });
   $("#chatInput").addEventListener("keydown", (e) => {
