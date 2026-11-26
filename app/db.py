@@ -225,8 +225,8 @@ class Database:
                     VALUES (?, ?, ?, 'active', 'high', ?, ?, '#38bdf8', ?, ?)
                     """,
                     (
-                        "Jarvis Core",
-                        "jarvis-core",
+                        "SARA AGENT Core",
+                        "sara-agent-core",
                         "Personal local-first AI command center for projects, memory, and daily execution.",
                         str(self.db_path.parent.parent),
                         "Keep local model fast, maintain clean daily focus, automate routine workflows.",

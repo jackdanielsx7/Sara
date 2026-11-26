@@ -199,7 +199,7 @@ def get_voices(request: Request) -> dict[str, Any]:
     return {
         "voices": list_available_voices(),
         "character_profile": {
-            "label": "J.A.R.V.I.S. — Male, Middle-Aged Character",
+            "label": "SARA AGENT — Male, Middle-Aged Character",
             "voice_name": s.get("voice_name") or default_voice,
             "pitch": int(s.get("voice_pitch", "-3")),
             "rate": int(s.get("voice_rate", "-1")),

@@ -16,10 +16,10 @@ load_dotenv(BASE_DIR / ".env")
 class Settings:
     """Runtime settings loaded from environment variables with sensible local defaults."""
 
-    app_name: str = os.getenv("JARVIS_APP_NAME", "J.A.R.V.I.S.")
+    app_name: str = os.getenv("SARA_APP_NAME", os.getenv("JARVIS_APP_NAME", "SARA AGENT"))
     host: str = os.getenv("JARVIS_HOST", "127.0.0.1")
     port: int = int(os.getenv("JARVIS_PORT", "8000"))
-    db_path: Path = Path(os.getenv("JARVIS_DB_PATH", str(BASE_DIR / "data" / "jarvis.db")))
+    db_path: Path = Path(os.getenv("JARVIS_DB_PATH", str(BASE_DIR / "data" / "sara.db")))
     ollama_base_url: str = os.getenv("OLLAMA_BASE_URL", "http://localhost:11434").rstrip("/")
     ollama_model: str = os.getenv("OLLAMA_MODEL", "qwen2.5:7b")
     ollama_embed_model: str = os.getenv("OLLAMA_EMBED_MODEL", "nomic-embed-text")

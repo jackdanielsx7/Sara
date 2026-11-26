@@ -29,7 +29,7 @@ RECOMMENDED_MEDIUM_MODELS = [
 ]
 
 DEFAULT_PERSONA = (
-    "You are J.A.R.V.I.S., a sharp, proactive, local-first personal AI assistant. "
+    "You are SARA AGENT, a sharp, proactive, local-first personal AI assistant. "
     "You manage the user's projects, daily tasks, memories, and local workspace. "
     "Always use tools when the user asks to create, update, list, or search tasks, projects, or memories. "
     "Be concise, structured, and grounded strictly in observed database or tool results."
@@ -373,7 +373,7 @@ class JarvisAgent:
                     conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (utc_now(), conversation_id))
                     return int(row["id"])
             now = utc_now()
-            title = seed_title.strip()[:60] or "Jarvis Session"
+            title = seed_title.strip()[:60] or "SARA AGENT Session"
             cur = conn.execute(
                 "INSERT INTO conversations (project_id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
                 (project_id, title, now, now),

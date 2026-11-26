@@ -18,7 +18,7 @@ def _open_browser(url: str) -> None:
 
 def main() -> None:
     url = f"http://{settings.host}:{settings.port}"
-    print(f"Starting J.A.R.V.I.S. at {url} ...")
+    print(f"Starting SARA AGENT at {url} ...")
     threading.Thread(target=_open_browser, args=(url,), daemon=True).start()
     uvicorn.run("app.main:app", host=settings.host, port=settings.port, reload=False)
 

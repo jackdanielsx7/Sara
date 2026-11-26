@@ -84,7 +84,7 @@ function stopSpeaking() {
     window.speechSynthesis.cancel();
   }
   $("#stopAudioBtn").classList.add("hidden");
-  setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Male, Middle-Aged Character Voice active.");
+  setVoiceHudState("idle", "SARA AGENT Voice Ready", "Male, Middle-Aged Character Voice active.");
 }
 
 async function speakCharacterVoice(text, onDone) {
@@ -95,7 +95,7 @@ async function speakCharacterVoice(text, onDone) {
 
   const finish = () => {
     $("#stopAudioBtn").classList.add("hidden");
-    setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Click Speak or enable Hands-Free to continue.");
+    setVoiceHudState("idle", "SARA AGENT Voice Ready", "Click Speak or enable Hands-Free to continue.");
     if (onDone) onDone();
   };
 
@@ -193,7 +193,7 @@ async function toggleVoiceMic() {
 
       const blob = new Blob(state.audioChunks, { type: recorder.mimeType || "audio/webm" });
       if (blob.size < 400) {
-        setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "No audio captured.");
+        setVoiceHudState("idle", "SARA AGENT Voice Ready", "No audio captured.");
         return;
       }
 
@@ -207,21 +207,21 @@ async function toggleVoiceMic() {
         const transcript = (data.text || "").trim();
         if (!transcript) {
           toast("Didn't catch any speech. Try again.");
-          setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Click Speak to talk.");
+          setVoiceHudState("idle", "SARA AGENT Voice Ready", "Click Speak to talk.");
           return;
         }
         $("#chatInput").value = transcript;
         await handleVoiceCommand(transcript);
       } catch (err) {
         toast(err.message);
-        setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Transcription error.");
+        setVoiceHudState("idle", "SARA AGENT Voice Ready", "Transcription error.");
       }
     };
 
     recorder.start();
   } catch (err) {
     toast(`Mic permission error: ${err.message}`);
-    setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Allow microphone access to use voice.");
+    setVoiceHudState("idle", "SARA AGENT Voice Ready", "Allow microphone access to use voice.");
   }
 }
 
@@ -465,7 +465,7 @@ async function sendChatMessage(text, fromVoice = false) {
   appendMessageBubble("user", trimmed);
   $("#chatInput").value = "";
   $("#sendChatBtn").disabled = true;
-  setVoiceHudState("thinking", "Processing...", "Executing J.A.R.V.I.S. tools & model...");
+  setVoiceHudState("thinking", "Processing...", "Executing SARA AGENT tools & model...");
   try {
     const res = await api("/api/chat", {
       method: "POST",
@@ -486,11 +486,11 @@ async function sendChatMessage(text, fromVoice = false) {
         }
       });
     } else {
-      setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Male, Middle-Aged Character Voice active.");
+      setVoiceHudState("idle", "SARA AGENT Voice Ready", "Male, Middle-Aged Character Voice active.");
     }
   } catch (err) {
     toast(err.message);
-    setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Error occurred.");
+    setVoiceHudState("idle", "SARA AGENT Voice Ready", "Error occurred.");
   } finally {
     $("#sendChatBtn").disabled = false;
   }

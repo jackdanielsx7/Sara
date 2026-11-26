@@ -90,7 +90,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             close_client()
 
     application = FastAPI(
-        title="J.A.R.V.I.S. Local Assistant", version="1.1.0", lifespan=lifespan
+        title="SARA AGENT Local Assistant", version="1.2.0", lifespan=lifespan
     )
     application.add_middleware(
         CORSMiddleware,

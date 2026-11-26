@@ -35,7 +35,7 @@ class JarvisTestSuite(unittest.TestCase):
 
         index = self.client.get("/")
         self.assertEqual(index.status_code, 200)
-        self.assertIn("J.A.R.V.I.S.", index.text)
+        self.assertIn("SARA AGENT", index.text)
 
     def test_project_task_crud_and_workspace_scan(self) -> None:
         sample_file = Path(self.tmp_dir.name) / "demo.py"
