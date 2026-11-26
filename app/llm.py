@@ -284,6 +284,27 @@ class JarvisAgent:
             events.append(res)
             return f"Marked task **#{tid}** as `done`.", events
 
+        sec_match = re.match(r"^(?:create|new|add)\s+(?:personal\s+)?section\s+(.+)$", text, flags=re.IGNORECASE)
+        if sec_match:
+            name = sec_match.group(1).strip().strip('"')
+            res = self.tool_executor.invoke("create_custom_section", {"name": name}, conversation_id=conv_id)
+            events.append(res)
+            return f"Created your personal section **{res['output']['name']}**.", events
+
+        sec_item_match = re.match(r"^add\s+(.+?)\s+to\s+(?:my\s+)?(.+?)\s+section$", text, flags=re.IGNORECASE)
+        if sec_item_match:
+            item_title = sec_item_match.group(1).strip()
+            sec_name = sec_item_match.group(2).strip()
+            res = self.tool_executor.invoke(
+                "add_section_item",
+                {"section_name": sec_name, "title": item_title},
+                conversation_id=conv_id,
+            )
+            events.append(res)
+            if res["ok"]:
+                return f"Added **{item_title}** to your **{res['output']['section_name']}** section.", events
+            return f"Could not find section '{sec_name}'.", events
+
         proj_match = re.match(r"^(?:create|new|add)\s+project\s+(.+)$", text, flags=re.IGNORECASE)
         if proj_match:
             name = proj_match.group(1).strip().strip('"')

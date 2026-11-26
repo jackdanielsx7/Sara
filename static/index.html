@@ -3,7 +3,7 @@
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>J.A.R.V.I.S. — Local AI Command Center</title>
+  <title>J.A.R.V.I.S. — Voice & Personal AI</title>
   <link rel="stylesheet" href="/static/styles.css" />
 </head>
 <body>
@@ -27,19 +27,22 @@
         <button class="nav-btn" data-view="projects">
           <span class="nav-icon">◫</span> Projects & Tasks
         </button>
-        <button class="nav-btn" data-view="memory">
-          <span class="nav-icon">◎</span> Memory Vault
-        </button>
-        <button class="nav-btn" data-view="briefing">
-          <span class="nav-icon">☀</span> Daily Briefing
-        </button>
         <button class="nav-btn" data-view="system">
-          <span class="nav-icon">⚙</span> Model & System
+          <span class="nav-icon">⚙</span> Voice & Model
         </button>
       </nav>
 
+      <!-- User's Personal Custom Sections -->
       <div class="sidebar-section">
-        <label class="section-label" for="globalProjectFilter">Active Context</label>
+        <div class="section-header">
+          <span class="section-label">My Sections</span>
+          <button id="openNewSectionBtn" class="mini-btn">+ Create</button>
+        </div>
+        <div id="customSectionsNav" class="custom-sections-nav"></div>
+      </div>
+
+      <div class="sidebar-section">
+        <label class="section-label" for="globalProjectFilter">Project Context</label>
         <select id="globalProjectFilter" class="input-select">
           <option value="">All Projects</option>
         </select>
@@ -54,84 +57,88 @@
       </div>
 
       <div class="telemetry-mini">
-        <div class="telemetry-row">
-          <span>CPU</span><span id="miniCpu">--%</span>
-        </div>
-        <div class="telemetry-row">
-          <span>RAM</span><span id="miniRam">--%</span>
-        </div>
-        <div class="telemetry-row">
-          <span>Model</span><span id="miniModel" class="mono">--</span>
-        </div>
+        <div class="telemetry-row"><span>CPU</span><span id="miniCpu">--%</span></div>
+        <div class="telemetry-row"><span>RAM</span><span id="miniRam">--%</span></div>
+        <div class="telemetry-row"><span>Model</span><span id="miniModel" class="mono">--</span></div>
       </div>
     </aside>
 
     <!-- Main Workspace -->
     <main class="main-area">
-      <!-- Top Quick-Capture / Brain Dump Bar -->
+      <!-- Top Voice & Quick Capture Bar -->
       <header class="topbar">
         <form id="brainDumpForm" class="brain-dump-form">
           <span class="kbd-badge">Ctrl+K</span>
           <input
             id="brainDumpInput"
             type="text"
-            placeholder="Quick Brain Dump: 'Fix auth bug tomorrow urgent; note: prefer FastAPI for microservices'"
+            placeholder="Quick Capture: 'Deploy API tomorrow urgent' or 'note: prefer dark mode'"
             autocomplete="off"
           />
-          <button type="submit" class="btn-primary">Capture</button>
+          <button type="submit" class="btn-secondary">Add</button>
         </form>
-        <div class="topbar-actions">
+
+        <div class="voice-controls">
+          <button id="voiceMicBtn" class="voice-btn" title="Push to Talk (Ctrl+M)">
+            <span class="voice-dot"></span>
+            <span id="voiceMicLabel">Speak</span>
+          </button>
+          <button id="voiceLoopBtn" class="btn-secondary" title="Hands-Free Continuous Voice Mode">
+            ∞ Hands-Free
+          </button>
+          <button id="autoSpeakBtn" class="mini-btn active" title="Toggle Auto-Speak Replies">
+            🔊 Voice ON
+          </button>
+          <button id="stopAudioBtn" class="mini-btn hidden" title="Stop Speaking">⏹</button>
           <button id="pendingBadgeBtn" class="pill-btn hidden">
             Approvals: <span id="pendingCount">0</span>
           </button>
         </div>
       </header>
 
-      <!-- VIEW 1: Command Center (Chat + Context Inspector) -->
+      <!-- VIEW 1: Clean Voice-First Command Center -->
       <section id="view-chat" class="view active">
-        <div class="chat-layout">
-          <div class="chat-panel">
-            <div class="chat-messages" id="chatMessages">
-              <div class="welcome-card">
-                <h2>Systems Online. How can I assist you today?</h2>
-                <p>Ask me to organize projects, break down tasks, recall decisions from your Memory Vault, or summarize today's focus.</p>
-                <div class="chip-row">
-                  <button class="chip-btn" data-prompt="Give me my daily briefing">Daily Briefing</button>
-                  <button class="chip-btn" data-prompt="List my open tasks">Open Tasks</button>
-                  <button class="chip-btn" data-prompt="List my projects">Active Projects</button>
-                  <button class="chip-btn" data-prompt="Show system status">System Telemetry</button>
-                </div>
+        <div class="chat-container">
+          <!-- Voice HUD Status Strip -->
+          <div class="voice-hud-strip" id="voiceHudStrip">
+            <div class="voice-orb" id="voiceOrb">
+              <div class="voice-orb-inner"></div>
+            </div>
+            <div class="voice-hud-info">
+              <div class="voice-hud-title" id="voiceStateTitle">J.A.R.V.I.S. Voice Ready</div>
+              <div class="voice-hud-sub" id="voiceStateSub">
+                Male, Middle-Aged Character Voice · Click <strong>Speak</strong> or enable <strong>Hands-Free</strong> to run tasks by voice.
               </div>
             </div>
-
-            <form id="chatForm" class="chat-input-bar">
-              <textarea
-                id="chatInput"
-                rows="2"
-                placeholder="Ask J.A.R.V.I.S. anything... (Enter to send, Shift+Enter for newline)"
-              ></textarea>
-              <button type="submit" id="sendChatBtn" class="btn-primary">Send</button>
-            </form>
+            <div class="voice-bars" id="voiceBars">
+              <span></span><span></span><span></span><span></span><span></span>
+            </div>
           </div>
 
-          <aside class="inspector-panel">
-            <div class="panel-card">
-              <h3>Context Inspector</h3>
-              <div id="contextInspectorBody" class="inspector-body muted">
-                Send a message to inspect injected tasks, semantic memories, and model routing.
+          <!-- Inline Approvals Banner (shown only when needed) -->
+          <div id="inlineApprovalsBar" class="inline-approvals hidden"></div>
+
+          <div class="chat-messages" id="chatMessages">
+            <div class="welcome-card">
+              <h2>Good day, sir. How may I assist you?</h2>
+              <p>Speak or type commands to manage projects, complete tasks, or organize your personal sections.</p>
+              <div class="chip-row">
+                <button class="chip-btn" data-prompt="List my open tasks">Open Tasks</button>
+                <button class="chip-btn" data-prompt="List my projects">Active Projects</button>
+                <button class="chip-btn" data-prompt="Create section Daily Routine">New Personal Section</button>
+                <button class="chip-btn" data-prompt="Show system status">System Status</button>
               </div>
             </div>
+          </div>
 
-            <div class="panel-card">
-              <h3>Pending Approvals</h3>
-              <div id="approvalsList" class="approvals-list muted">No pending actions.</div>
-            </div>
-
-            <div class="panel-card">
-              <h3>Recent Activity</h3>
-              <div id="activityFeed" class="activity-feed"></div>
-            </div>
-          </aside>
+          <form id="chatForm" class="chat-input-bar">
+            <textarea
+              id="chatInput"
+              rows="2"
+              placeholder="Type or use voice (Ctrl+M)... e.g., 'Add task Finish UI review high priority'"
+            ></textarea>
+            <button type="submit" id="sendChatBtn" class="btn-primary">Send</button>
+          </form>
         </div>
       </section>
 
@@ -139,8 +146,8 @@
       <section id="view-projects" class="view">
         <div class="view-header">
           <div>
-            <h2>Projects & Task Execution</h2>
-            <p class="muted">Track project goals, scan local codebases, and manage daily tasks.</p>
+            <h2>Projects & Tasks</h2>
+            <p>Manage active projects and execute daily tasks.</p>
           </div>
           <div class="header-actions">
             <button id="openNewProjectBtn" class="btn-secondary">+ New Project</button>
@@ -157,7 +164,6 @@
               <button class="pill-filter active" data-status="">All</button>
               <button class="pill-filter" data-status="todo">Todo</button>
               <button class="pill-filter" data-status="in_progress">In Progress</button>
-              <button class="pill-filter" data-status="blocked">Blocked</button>
               <button class="pill-filter" data-status="done">Done</button>
             </div>
           </div>
@@ -165,82 +171,76 @@
         </div>
       </section>
 
-      <!-- VIEW 3: Memory Vault -->
-      <section id="view-memory" class="view">
+      <!-- VIEW 3: User's Custom Personal Section -->
+      <section id="view-custom-section" class="view">
         <div class="view-header">
-          <div>
-            <h2>Memory Vault (Hybrid FTS5 + Vector)</h2>
-            <p class="muted">Long-term facts, architecture decisions, and project notes retrieved semantically.</p>
-          </div>
-        </div>
-
-        <div class="memory-controls">
-          <form id="memorySearchForm" class="search-bar">
-            <input id="memorySearchInput" type="text" placeholder="Search memories semantically or by keyword..." />
-            <button type="submit" class="btn-primary">Search</button>
-            <button type="button" id="memoryResetBtn" class="btn-secondary">Recent</button>
-          </form>
-
-          <form id="memoryCreateForm" class="panel-card inline-form">
-            <select id="memoryKindSelect" class="input-select">
-              <option value="note">Note</option>
-              <option value="fact">Fact</option>
-              <option value="decision">Decision</option>
-            </select>
-            <input id="memoryContentInput" type="text" placeholder="Save a new fact, preference, or decision..." required />
-            <button type="submit" class="btn-primary">Save Memory</button>
-          </form>
-        </div>
-
-        <div id="memoriesList" class="memories-list"></div>
-      </section>
-
-      <!-- VIEW 4: Daily Briefing -->
-      <section id="view-briefing" class="view">
-        <div class="view-header">
-          <div>
-            <h2>Daily Briefing & Habits</h2>
-            <p id="briefingHeadline" class="muted">Loading briefing...</p>
-          </div>
-          <button id="refreshBriefingBtn" class="btn-secondary">Refresh</button>
-        </div>
-
-        <div id="briefingStats" class="kpi-grid"></div>
-
-        <div class="briefing-columns">
-          <div class="panel-card">
-            <h3>Top 3 Focus Queue</h3>
-            <div id="briefingTopFocus" class="stack-list"></div>
-          </div>
-          <div class="panel-card">
-            <h3>Overdue Alerts</h3>
-            <div id="briefingOverdue" class="stack-list"></div>
-          </div>
-          <div class="panel-card">
-            <div class="section-header">
-              <h3>Daily Habits</h3>
+          <div class="custom-sec-heading">
+            <span id="customSecIcon" class="sec-icon-lg">★</span>
+            <div>
+              <h2 id="customSecTitle">Personal Section</h2>
+              <p id="customSecDesc" class="muted"></p>
             </div>
-            <div id="habitsList" class="stack-list"></div>
-            <form id="habitCreateForm" class="inline-habit-form">
-              <input id="habitNameInput" type="text" placeholder="Add daily habit..." required />
-              <button type="submit" class="mini-btn">+</button>
-            </form>
+          </div>
+          <div class="header-actions">
+            <button id="askJarvisSectionBtn" class="btn-secondary">Ask J.A.R.V.I.S.</button>
+            <button id="deleteSectionBtn" class="btn-danger-outline">Delete Section</button>
           </div>
         </div>
+
+        <form id="sectionItemCreateForm" class="panel-card inline-form">
+          <input id="secItemTitle" type="text" placeholder="Add item, note, or AI prompt..." required />
+          <input id="secItemContent" type="text" placeholder="Optional details / prompt text..." />
+          <select id="secItemPriority" class="input-select">
+            <option value="medium">Medium</option>
+            <option value="high">High</option>
+            <option value="urgent">Urgent</option>
+            <option value="low">Low</option>
+          </select>
+          <button type="submit" class="btn-primary">+ Add</button>
+        </form>
+
+        <div id="sectionItemsList" class="tasks-list"></div>
       </section>
 
-      <!-- VIEW 5: Model & System -->
+      <!-- VIEW 4: Voice & Model Settings -->
       <section id="view-system" class="view">
         <div class="view-header">
           <div>
-            <h2>Local AI Model & System Settings</h2>
-            <p class="muted">Configure your medium local Ollama model (7B–14B), embeddings, and persona.</p>
+            <h2>Voice Character & Local AI Model</h2>
+            <p>Configure your Male, Middle-Aged Character AI Voice and local Ollama model.</p>
           </div>
         </div>
 
         <div class="system-grid">
+          <form id="voiceSettingsForm" class="panel-card form-stack">
+            <h3>Male Character AI Voice (TTS)</h3>
+            <label>
+              <span>Voice Engine</span>
+              <select id="settingVoiceEngine" class="input-select">
+                <option value="sapi">Backend SAPI Male Character (WAV)</option>
+                <option value="browser">Browser SpeechSynthesis</option>
+              </select>
+            </label>
+            <label>
+              <span>Voice Actor</span>
+              <select id="settingVoiceName" class="input-select"></select>
+            </label>
+            <label>
+              <span>Character Pitch (Deep Middle-Aged: -3): <strong id="pitchValLabel">-3</strong></span>
+              <input id="settingVoicePitch" type="range" min="-8" max="4" step="1" value="-3" />
+            </label>
+            <label>
+              <span>Speaking Cadence (Measured: -1): <strong id="rateValLabel">-1</strong></span>
+              <input id="settingVoiceRate" type="range" min="-5" max="5" step="1" value="-1" />
+            </label>
+            <div class="form-actions">
+              <button type="submit" class="btn-primary">Save Voice</button>
+              <button type="button" id="testVoiceBtn" class="btn-secondary">▶ Test Character Voice</button>
+            </div>
+          </form>
+
           <form id="settingsForm" class="panel-card form-stack">
-            <h3>Ollama & Persona Configuration</h3>
+            <h3>Local AI Model (Ollama)</h3>
             <label>
               <span>Ollama Base URL</span>
               <input id="settingOllamaUrl" type="text" required />
@@ -250,33 +250,22 @@
               <input id="settingOllamaModel" type="text" required />
             </label>
             <label>
-              <span>Embedding Model</span>
-              <input id="settingEmbedModel" type="text" required />
-            </label>
-            <label>
               <span>System Persona</span>
-              <textarea id="settingPersona" rows="4"></textarea>
+              <textarea id="settingPersona" rows="3"></textarea>
             </label>
             <div class="form-actions">
-              <button type="submit" class="btn-primary">Save Settings</button>
-              <button type="button" id="testOllamaBtn" class="btn-secondary">Test Connection</button>
+              <button type="submit" class="btn-primary">Save Model</button>
+              <button type="button" id="testOllamaBtn" class="btn-secondary">Test Ollama</button>
             </div>
             <div id="ollamaDiagResult" class="muted"></div>
+            <div id="recommendedModelsList" class="chip-row"></div>
           </form>
-
-          <div class="panel-card">
-            <h3>Recommended Medium Local Models</h3>
-            <p class="muted">Click any preset to select it, then run <code>ollama pull &lt;model&gt;</code> in your terminal.</p>
-            <div id="recommendedModelsList" class="stack-list"></div>
-            <h3 style="margin-top: 1.25rem;">Detected Local Ollama Models</h3>
-            <div id="installedModelsList" class="stack-list muted">Checking Ollama...</div>
-          </div>
         </div>
       </section>
     </main>
   </div>
 
-  <!-- Modal Container -->
+  <!-- Modal -->
   <div id="modalOverlay" class="modal-overlay hidden">
     <div class="modal-card">
       <div class="modal-header">

@@ -82,6 +82,51 @@ class SettingsUpdate(BaseModel):
     ollama_embed_model: str | None = None
     persona_prompt: str | None = None
     workspace_root: str | None = None
+    voice_enabled: str | None = None
+    voice_engine: str | None = None
+    voice_name: str | None = None
+    voice_pitch: str | None = None
+    voice_rate: str | None = None
+    voice_auto_speak: str | None = None
+
+
+SectionType = Literal["checklist", "notes", "prompts"]
+
+
+class CustomSectionCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=80)
+    icon: str = Field(default="★", max_length=8)
+    color: str = "#38bdf8"
+    section_type: SectionType = "checklist"
+    description: str = ""
+
+
+class CustomSectionUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=80)
+    icon: str | None = Field(default=None, max_length=8)
+    color: str | None = None
+    section_type: SectionType | None = None
+    description: str | None = None
+
+
+class SectionItemCreate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=240)
+    content: str = ""
+    priority: PriorityLevel = "medium"
+
+
+class SectionItemUpdate(BaseModel):
+    title: str | None = Field(default=None, min_length=1, max_length=240)
+    content: str | None = None
+    is_done: bool | None = None
+    priority: PriorityLevel | None = None
+
+
+class VoiceSpeakRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=4000)
+    pitch: int | None = Field(default=None, ge=-10, le=10)
+    rate: int | None = Field(default=None, ge=-10, le=10)
+    voice_name: str | None = None
 
 
 class HabitCreate(BaseModel):

@@ -1,12 +1,25 @@
-/* J.A.R.V.I.S. Command Center Frontend Logic */
+/* J.A.R.V.I.S. Clean HUD + Male Character Voice + Custom Sections */
 
 const state = {
   activeView: "chat",
   activeProjectId: null,
   activeConversationId: null,
+  activeSectionId: null,
   taskStatusFilter: "",
   projects: [],
   tasks: [],
+  sections: [],
+  autoSpeak: true,
+  handsFreeLoop: false,
+  isListening: false,
+  voiceSettings: {
+    engine: "sapi",
+    voice_name: "Microsoft David Desktop",
+    pitch: -3,
+    rate: -1,
+  },
+  currentAudio: null,
+  recognition: null,
 };
 
 const $ = (sel) => document.querySelector(sel);
@@ -39,16 +52,197 @@ function toast(message) {
   el.className = "toast";
   el.textContent = message;
   $("#toastContainer").appendChild(el);
-  setTimeout(() => el.remove(), 3400);
+  setTimeout(() => el.remove(), 3200);
 }
+
+/* ---------------- Voice Engine (Male Middle-Aged Character + STT) ---------------- */
+
+function setVoiceHudState(mode, title, sub) {
+  const orb = $("#voiceOrb");
+  const bars = $("#voiceBars");
+  orb.classList.remove("listening", "speaking");
+  bars.classList.remove("active");
+  if (mode === "listening") {
+    orb.classList.add("listening");
+    bars.classList.add("active");
+  } else if (mode === "speaking") {
+    orb.classList.add("speaking");
+    bars.classList.add("active");
+  }
+  if (title) $("#voiceStateTitle").textContent = title;
+  if (sub) $("#voiceStateSub").textContent = sub;
+}
+
+function stopSpeaking() {
+  if (state.currentAudio) {
+    state.currentAudio.pause();
+    state.currentAudio = null;
+  }
+  if ("speechSynthesis" in window) {
+    window.speechSynthesis.cancel();
+  }
+  $("#stopAudioBtn").classList.add("hidden");
+  setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Male, Middle-Aged Character Voice active.");
+}
+
+async function speakCharacterVoice(text, onDone) {
+  if (!text) return;
+  stopSpeaking();
+  $("#stopAudioBtn").classList.remove("hidden");
+  setVoiceHudState("speaking", "Speaking...", "Male, Middle-Aged Character Voice");
+
+  const finish = () => {
+    $("#stopAudioBtn").classList.add("hidden");
+    setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Click Speak or enable Hands-Free to continue.");
+    if (onDone) onDone();
+  };
+
+  if (state.voiceSettings.engine === "sapi") {
+    try {
+      const res = await fetch("/api/voice/speak", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          text,
+          voice_name: state.voiceSettings.voice_name,
+          pitch: Number(state.voiceSettings.pitch),
+          rate: Number(state.voiceSettings.rate),
+        }),
+      });
+      if (res.ok) {
+        const blob = await res.blob();
+        const url = URL.createObjectURL(blob);
+        const audio = new Audio(url);
+        state.currentAudio = audio;
+        audio.onended = () => {
+          URL.revokeObjectURL(url);
+          state.currentAudio = null;
+          finish();
+        };
+        audio.onerror = () => {
+          URL.revokeObjectURL(url);
+          state.currentAudio = null;
+          finish();
+        };
+        await audio.play();
+        return;
+      }
+    } catch (_) {}
+  }
+
+  // Fallback to Browser SpeechSynthesis tuned for middle-aged male tone
+  if ("speechSynthesis" in window) {
+    const utter = new SpeechSynthesisUtterance(text.replace(/[*_`#]/g, ""));
+    const voices = window.speechSynthesis.getVoices();
+    const maleVoice = voices.find((v) => /david|george|daniel|mark|male/i.test(v.name)) || voices[0];
+    if (maleVoice) utter.voice = maleVoice;
+    utter.pitch = 0.78;
+    utter.rate = 0.94;
+    utter.onend = finish;
+    utter.onerror = finish;
+    window.speechSynthesis.speak(utter);
+  } else {
+    finish();
+  }
+}
+
+function initSpeechRecognition() {
+  const SR = window.SpeechRecognition || window.webkitSpeechRecognition;
+  if (!SR) return null;
+  const rec = new SR();
+  rec.lang = "en-US";
+  rec.interimResults = true;
+  rec.continuous = false;
+
+  rec.onstart = () => {
+    state.isListening = true;
+    $("#voiceMicBtn").classList.add("listening");
+    $("#voiceMicLabel").textContent = "Listening...";
+    setVoiceHudState("listening", "Listening...", "Speak your command clearly.");
+  };
+
+  rec.onresult = (event) => {
+    let transcript = "";
+    for (let i = event.resultIndex; i < event.results.length; i++) {
+      transcript += event.results[i][0].transcript;
+    }
+    $("#chatInput").value = transcript;
+    if (event.results[event.results.length - 1].isFinal) {
+      handleVoiceCommand(transcript.trim());
+    }
+  };
+
+  rec.onerror = (ev) => {
+    state.isListening = false;
+    $("#voiceMicBtn").classList.remove("listening");
+    $("#voiceMicLabel").textContent = "Speak";
+    if (ev.error !== "no-speech" && ev.error !== "aborted") {
+      toast(`Voice mic: ${ev.error}`);
+    }
+    setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Click Speak to talk.");
+  };
+
+  rec.onend = () => {
+    state.isListening = false;
+    $("#voiceMicBtn").classList.remove("listening");
+    $("#voiceMicLabel").textContent = "Speak";
+  };
+
+  return rec;
+}
+
+function toggleVoiceMic() {
+  if (!state.recognition) state.recognition = initSpeechRecognition();
+  if (!state.recognition) {
+    toast("Browser Speech Recognition not supported here. Try Chrome or Edge.");
+    return;
+  }
+  if (state.isListening) {
+    state.recognition.stop();
+  } else {
+    stopSpeaking();
+    try {
+      state.recognition.start();
+    } catch (_) {}
+  }
+}
+
+async function handleVoiceCommand(transcript) {
+  if (!transcript) return;
+  const lower = transcript.toLowerCase();
+
+  // Direct UI navigation voice shortcuts
+  if (lower.startsWith("open projects") || lower.startsWith("show projects")) {
+    switchView("projects");
+    if (state.autoSpeak) speakCharacterVoice("Opening your projects and tasks, sir.");
+    return;
+  }
+  if (lower.startsWith("open settings") || lower.startsWith("voice settings")) {
+    switchView("system");
+    if (state.autoSpeak) speakCharacterVoice("Opening voice and model settings.");
+    return;
+  }
+  const matchedSec = state.sections.find((s) => lower.includes(`open ${s.name.toLowerCase()}`));
+  if (matchedSec) {
+    openCustomSection(matchedSec.id);
+    if (state.autoSpeak) speakCharacterVoice(`Opening your ${matchedSec.name} section.`);
+    return;
+  }
+
+  switchView("chat");
+  await sendChatMessage(transcript, true);
+}
+
+/* ---------------- Navigation & Core Data ---------------- */
 
 function switchView(viewName) {
   state.activeView = viewName;
-  $$(".nav-btn").forEach((btn) => btn.classList.toggle("active", btn.dataset.view === viewName));
+  $$(".nav-btn[data-view]").forEach((btn) => btn.classList.toggle("active", btn.dataset.view === viewName));
+  if (viewName !== "custom-section") {
+    $$("#customSectionsNav .nav-btn").forEach((b) => b.classList.remove("active"));
+  }
   $$(".view").forEach((sec) => sec.classList.toggle("active", sec.id === `view-${viewName}`));
   if (viewName === "projects") loadProjectsAndTasks();
-  if (viewName === "memory") loadMemories();
-  if (viewName === "briefing") loadBriefing();
   if (viewName === "system") loadSettings();
 }
 
@@ -57,7 +251,7 @@ async function refreshHealth() {
     const h = await api("/api/health");
     const online = h.ollama?.connected;
     $("#reactorRing").classList.toggle("offline", !online);
-    $("#engineStatusText").textContent = online ? `Ollama Online (${h.active_model})` : "Local Fallback Mode";
+    $("#engineStatusText").textContent = online ? `Ollama (${h.active_model})` : "Local Fallback Mode";
     $("#miniCpu").textContent = `${h.system.cpu_percent}%`;
     $("#miniRam").textContent = `${h.system.memory_percent}%`;
     $("#miniModel").textContent = h.active_model;
@@ -65,8 +259,8 @@ async function refreshHealth() {
     const pending = h.counts.pending_approvals || 0;
     $("#pendingCount").textContent = String(pending);
     $("#pendingBadgeBtn").classList.toggle("hidden", pending === 0);
-  } catch (err) {
-    $("#engineStatusText").textContent = "Backend Disconnected";
+  } catch (_) {
+    $("#engineStatusText").textContent = "Disconnected";
   }
 }
 
@@ -80,6 +274,95 @@ async function loadProjectFilterOptions() {
   if (current) select.value = current;
 }
 
+/* ---------------- Custom Personal Sections ---------------- */
+
+async function loadCustomSections() {
+  state.sections = await api("/api/sections");
+  const nav = $("#customSectionsNav");
+  nav.innerHTML = state.sections.map((s) => `
+    <button class="nav-btn ${state.activeView === "custom-section" && state.activeSectionId === s.id ? "active" : ""}" data-sec-id="${s.id}">
+      <span style="color:${escapeHtml(s.color)}">${escapeHtml(s.icon)}</span>
+      <span style="flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(s.name)}</span>
+      <span class="muted" style="font-size:11px;">${s.items.length}</span>
+    </button>
+  `).join("") || `<div class="muted" style="font-size:12px;padding:4px 8px;">No personal sections yet.</div>`;
+
+  nav.querySelectorAll("button[data-sec-id]").forEach((btn) => {
+    btn.addEventListener("click", () => openCustomSection(Number(btn.dataset.secId)));
+  });
+
+  if (state.activeView === "custom-section" && state.activeSectionId) {
+    renderCustomSectionView(state.activeSectionId);
+  }
+}
+
+function openCustomSection(sectionId) {
+  state.activeSectionId = sectionId;
+  switchView("custom-section");
+  $$("#customSectionsNav .nav-btn").forEach((b) => {
+    b.classList.toggle("active", Number(b.dataset.secId) === sectionId);
+  });
+  renderCustomSectionView(sectionId);
+}
+
+function renderCustomSectionView(sectionId) {
+  const sec = state.sections.find((s) => s.id === sectionId);
+  if (!sec) return;
+  $("#customSecIcon").textContent = sec.icon;
+  $("#customSecIcon").style.color = sec.color;
+  $("#customSecTitle").textContent = sec.name;
+  $("#customSecDesc").textContent = sec.description || `${sec.section_type.toUpperCase()} workspace`;
+
+  const list = $("#sectionItemsList");
+  list.innerHTML = sec.items.map((item) => `
+    <div class="task-row ${item.is_done ? "done" : ""}">
+      <div class="task-left">
+        ${sec.section_type === "checklist"
+          ? `<input type="checkbox" ${item.is_done ? "checked" : ""} data-sec-toggle="${item.id}" />`
+          : `<span>${sec.section_type === "prompts" ? "⚡" : "•"}</span>`}
+        <div>
+          <div class="task-title">${escapeHtml(item.title)}</div>
+          ${item.content ? `<div class="muted" style="font-size:12px;">${escapeHtml(item.content)}</div>` : ""}
+        </div>
+      </div>
+      <div style="display:flex;align-items:center;gap:8px;">
+        <span class="badge prio-${escapeHtml(item.priority)}">${escapeHtml(item.priority)}</span>
+        ${sec.section_type === "prompts" ? `<button class="mini-btn" data-run-prompt="${item.id}">Run</button>` : ""}
+        <button class="mini-btn" data-sec-del="${item.id}">✕</button>
+      </div>
+    </div>
+  `).join("") || `<div class="muted">This section is empty. Add your first item above!</div>`;
+
+  list.querySelectorAll("input[data-sec-toggle]").forEach((cb) => {
+    cb.addEventListener("change", async () => {
+      await api(`/api/sections/items/${cb.dataset.secToggle}`, {
+        method: "PATCH",
+        body: JSON.stringify({ is_done: cb.checked }),
+      });
+      loadCustomSections();
+    });
+  });
+
+  list.querySelectorAll("button[data-run-prompt]").forEach((btn) => {
+    btn.addEventListener("click", () => {
+      const item = sec.items.find((i) => i.id === Number(btn.dataset.runPrompt));
+      if (item) {
+        switchView("chat");
+        sendChatMessage(item.content || item.title, true);
+      }
+    });
+  });
+
+  list.querySelectorAll("button[data-sec-del]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await api(`/api/sections/items/${btn.dataset.secDel}`, { method: "DELETE" });
+      loadCustomSections();
+    });
+  });
+}
+
+/* ---------------- Chat & Approvals ---------------- */
+
 async function loadConversations() {
   const convs = await api("/api/conversations");
   const list = $("#conversationList");
@@ -87,8 +370,7 @@ async function loadConversations() {
     <button class="conv-item ${c.id === state.activeConversationId ? "active" : ""}" data-id="${c.id}">
       ${escapeHtml(c.title)}
     </button>
-  `).join("") || `<div class="muted" style="font-size:12px;">No sessions yet.</div>`;
-
+  `).join("");
   list.querySelectorAll(".conv-item").forEach((btn) => {
     btn.addEventListener("click", () => openConversation(Number(btn.dataset.id)));
   });
@@ -101,8 +383,6 @@ async function openConversation(convId) {
   const container = $("#chatMessages");
   container.innerHTML = "";
   msgs.forEach((m) => appendMessageBubble(m.role, m.content, m.tool_calls || [], m.model_used));
-  const lastAssistant = [...msgs].reverse().find((m) => m.role === "assistant");
-  if (lastAssistant?.context_used) renderContextInspector(lastAssistant.context_used);
   switchView("chat");
 }
 
@@ -118,79 +398,56 @@ function appendMessageBubble(role, content, toolEvents = [], modelUsed = "") {
   if (role === "assistant" && (toolEvents.length || modelUsed)) {
     const meta = document.createElement("div");
     meta.className = "msg-meta";
-    if (modelUsed) meta.innerHTML += `<span>Engine: <code>${escapeHtml(modelUsed)}</code></span>`;
+    if (modelUsed) meta.innerHTML += `<span><code>${escapeHtml(modelUsed)}</code></span>`;
     toolEvents.forEach((ev) => {
-      meta.innerHTML += `<span class="tool-pill">${escapeHtml(ev.tool_name)}${ev.requires_approval ? " (pending)" : ""}</span>`;
+      meta.innerHTML += `<span class="tool-pill">${escapeHtml(ev.tool_name)}</span>`;
     });
+    const replayBtn = document.createElement("button");
+    replayBtn.className = "mini-btn";
+    replayBtn.textContent = "🔊 Speak";
+    replayBtn.onclick = () => speakCharacterVoice(content);
+    meta.appendChild(replayBtn);
     div.appendChild(meta);
   }
   container.appendChild(div);
   container.scrollTop = container.scrollHeight;
 }
 
-function renderContextInspector(inspector) {
-  const el = $("#contextInspectorBody");
-  if (!inspector || Object.keys(inspector).length === 0) {
-    el.innerHTML = `<span class="muted">No context snapshot recorded.</span>`;
+async function loadApprovals() {
+  const approvals = await api("/api/approvals?status=pending");
+  const bar = $("#inlineApprovalsBar");
+  if (!approvals.length) {
+    bar.classList.add("hidden");
+    bar.innerHTML = "";
     return;
   }
-  const mems = (inspector.memories_injected || [])
-    .map((m) => `<div class="stack-item"><strong>[${escapeHtml(m.kind)}]</strong> ${escapeHtml(m.content)}</div>`)
-    .join("");
-  el.innerHTML = `
-    <div><strong>Project:</strong> ${escapeHtml(inspector.active_project || "All Projects")}</div>
-    <div><strong>Open Tasks Injected:</strong> ${inspector.tasks_injected ?? 0}</div>
-    ${inspector.ollama_error ? `<div class="muted" style="margin-top:6px;">Fallback reason: ${escapeHtml(inspector.ollama_error)}</div>` : ""}
-    <div style="margin-top:8px;"><strong>Retrieved Memories:</strong></div>
-    ${mems || `<div class="muted">None matched.</div>`}
-  `;
-}
-
-async function loadApprovalsAndActivity() {
-  const [approvals, activity] = await Promise.all([
-    api("/api/approvals?status=pending"),
-    api("/api/activity?limit=10"),
-  ]);
-
-  const appEl = $("#approvalsList");
-  if (!approvals.length) {
-    appEl.innerHTML = `<span class="muted">No pending actions.</span>`;
-  } else {
-    appEl.innerHTML = approvals.map((a) => `
-      <div class="approval-card">
-        <div><strong>${escapeHtml(a.tool_name)}</strong></div>
-        <div class="muted">${escapeHtml(a.summary)}</div>
-        <div class="approval-actions">
-          <button class="btn-approve" data-act="approve" data-id="${a.id}">Approve</button>
-          <button class="btn-reject" data-act="reject" data-id="${a.id}">Reject</button>
-        </div>
+  bar.classList.remove("hidden");
+  bar.innerHTML = approvals.map((a) => `
+    <div class="approval-card">
+      <div><strong>Approval Required:</strong> ${escapeHtml(a.summary)}</div>
+      <div class="approval-actions">
+        <button class="btn-approve" data-act="approve" data-id="${a.id}">Approve</button>
+        <button class="btn-reject" data-act="reject" data-id="${a.id}">Reject</button>
       </div>
-    `).join("");
-
-    appEl.querySelectorAll("button[data-act]").forEach((btn) => {
-      btn.addEventListener("click", async () => {
-        const act = btn.dataset.act;
-        const id = btn.dataset.id;
-        await api(`/api/approvals/${id}/${act}`, { method: "POST", body: "{}" });
-        toast(`Proposal #${id} ${act}d`);
-        await Promise.all([loadApprovalsAndActivity(), refreshHealth(), loadProjectsAndTasks()]);
-      });
-    });
-  }
-
-  $("#activityFeed").innerHTML = activity.map((ev) => `
-    <div class="activity-row">
-      <div>${escapeHtml(ev.summary)}</div>
     </div>
-  `).join("") || `<span class="muted">No activity yet.</span>`;
+  `).join("");
+
+  bar.querySelectorAll("button[data-act]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      await api(`/api/approvals/${btn.dataset.id}/${btn.dataset.act}`, { method: "POST", body: "{}" });
+      toast(`Action ${btn.dataset.act}d`);
+      await Promise.all([loadApprovals(), refreshHealth(), loadProjectsAndTasks()]);
+    });
+  });
 }
 
-async function sendChatMessage(text) {
+async function sendChatMessage(text, fromVoice = false) {
   const trimmed = text.trim();
   if (!trimmed) return;
   appendMessageBubble("user", trimmed);
   $("#chatInput").value = "";
   $("#sendChatBtn").disabled = true;
+  setVoiceHudState("thinking", "Processing...", "Executing J.A.R.V.I.S. tools & model...");
   try {
     const res = await api("/api/chat", {
       method: "POST",
@@ -202,14 +459,26 @@ async function sendChatMessage(text) {
     });
     state.activeConversationId = res.conversation_id;
     appendMessageBubble("assistant", res.reply, res.tool_events || [], res.model_used);
-    renderContextInspector(res.context_inspector);
-    await Promise.all([loadConversations(), loadApprovalsAndActivity(), refreshHealth()]);
+    await Promise.all([loadConversations(), loadApprovals(), loadCustomSections(), refreshHealth()]);
+
+    if (state.autoSpeak || fromVoice) {
+      await speakCharacterVoice(res.reply, () => {
+        if (state.handsFreeLoop && !state.isListening) {
+          toggleVoiceMic();
+        }
+      });
+    } else {
+      setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Male, Middle-Aged Character Voice active.");
+    }
   } catch (err) {
     toast(err.message);
+    setVoiceHudState("idle", "J.A.R.V.I.S. Voice Ready", "Error occurred.");
   } finally {
     $("#sendChatBtn").disabled = false;
   }
 }
+
+/* ---------------- Projects & Tasks ---------------- */
 
 async function loadProjectsAndTasks() {
   await loadProjectFilterOptions();
@@ -228,10 +497,7 @@ async function loadProjectsAndTasks() {
       <div class="progress-track"><div class="progress-fill" style="width:${p.progress_pct}%"></div></div>
       <div class="project-top" style="font-size:12px;">
         <span class="muted">${p.done_tasks}/${p.total_tasks} tasks (${p.progress_pct}%)</span>
-        <div>
-          ${p.repo_path ? `<button class="mini-btn" data-scan="${p.id}">Scan Repo</button>` : ""}
-          <button class="mini-btn" data-focus="${p.id}">Focus</button>
-        </div>
+        <button class="mini-btn" data-focus="${p.id}">Focus</button>
       </div>
     </div>
   `).join("");
@@ -241,25 +507,6 @@ async function loadProjectsAndTasks() {
       state.activeProjectId = Number(b.dataset.focus);
       $("#globalProjectFilter").value = String(state.activeProjectId);
       loadProjectsAndTasks();
-      toast("Project context updated");
-    });
-  });
-
-  $$("#projectsGrid button[data-scan]").forEach((b) => {
-    b.addEventListener("click", async () => {
-      try {
-        const res = await api(`/api/projects/${b.dataset.scan}/scan`, { method: "POST" });
-        openModal(
-          `Workspace Scan: ${res.project}`,
-          `<div class="muted" style="margin-bottom:8px;">Root: <code>${escapeHtml(res.root)}</code></div>
-           <strong>Files (${res.files.length}):</strong>
-           <pre class="mono" style="max-height:150px;overflow:auto;">${escapeHtml(res.files.join("\n"))}</pre>
-           <strong>TODOs (${res.todos.length}):</strong>
-           <pre class="mono" style="max-height:120px;overflow:auto;">${escapeHtml(res.todos.join("\n") || "None found")}</pre>`
-        );
-      } catch (err) {
-        toast(err.message);
-      }
     });
   });
 
@@ -269,25 +516,21 @@ async function loadProjectsAndTasks() {
         <input type="checkbox" ${t.status === "done" ? "checked" : ""} data-toggle="${t.id}" />
         <div>
           <div class="task-title"><strong>#${t.id}</strong> ${escapeHtml(t.title)}</div>
-          <div class="muted" style="font-size:12px;">
-            ${escapeHtml(t.project_name || "Personal")} · ${t.estimated_mins}m ${t.due_at ? `· Due ${escapeHtml(t.due_at)}` : ""}
-          </div>
+          <div class="muted" style="font-size:12px;">${escapeHtml(t.project_name || "Personal")} · ${t.estimated_mins}m</div>
         </div>
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
         <span class="badge prio-${escapeHtml(t.priority)}">${escapeHtml(t.priority)}</span>
-        <span class="badge">${escapeHtml(t.status)}</span>
         <button class="mini-btn" data-del-task="${t.id}">✕</button>
       </div>
     </div>
-  `).join("") || `<div class="muted">No tasks match this filter.</div>`;
+  `).join("") || `<div class="muted">No tasks found.</div>`;
 
   $$("#tasksList input[data-toggle]").forEach((cb) => {
     cb.addEventListener("change", async () => {
-      const nextStatus = cb.checked ? "done" : "todo";
       await api(`/api/tasks/${cb.dataset.toggle}`, {
         method: "PATCH",
-        body: JSON.stringify({ status: nextStatus }),
+        body: JSON.stringify({ status: cb.checked ? "done" : "todo" }),
       });
       loadProjectsAndTasks();
       refreshHealth();
@@ -297,123 +540,50 @@ async function loadProjectsAndTasks() {
   $$("#tasksList button[data-del-task]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       await api(`/api/tasks/${btn.dataset.delTask}`, { method: "DELETE" });
-      toast("Task deleted");
       loadProjectsAndTasks();
       refreshHealth();
     });
   });
 }
 
-async function loadMemories(query = "") {
-  const params = new URLSearchParams();
-  if (state.activeProjectId) params.set("project_id", String(state.activeProjectId));
-  if (query) params.set("q", query);
-  const endpoint = query ? `/api/memories/search?${params}` : `/api/memories?${params}`;
-  const items = await api(endpoint);
-
-  $("#memoriesList").innerHTML = items.map((m) => `
-    <div class="memory-card">
-      <div>
-        <div>
-          <span class="badge">${escapeHtml(m.kind)}</span>
-          ${m.project_name ? `<span class="badge">${escapeHtml(m.project_name)}</span>` : ""}
-          ${m.score !== undefined ? `<span class="muted mono">score ${m.score}</span>` : ""}
-        </div>
-        <div style="margin-top:6px;">${escapeHtml(m.content)}</div>
-      </div>
-      <button class="mini-btn" data-del-mem="${m.id}">✕</button>
-    </div>
-  `).join("") || `<div class="muted">Memory Vault is empty.</div>`;
-
-  $$("#memoriesList button[data-del-mem]").forEach((b) => {
-    b.addEventListener("click", async () => {
-      await api(`/api/memories/${b.dataset.delMem}`, { method: "DELETE" });
-      loadMemories(query);
-      refreshHealth();
-    });
-  });
-}
-
-async function loadBriefing() {
-  const b = await api("/api/briefing");
-  $("#briefingHeadline").textContent = b.headline;
-  const s = b.stats;
-  $("#briefingStats").innerHTML = [
-    ["Open Tasks", s.open_tasks],
-    ["Overdue", s.overdue_tasks],
-    ["Due Today", s.due_today],
-    ["Done Today", s.completed_today],
-    ["Active Projects", s.active_projects],
-  ].map(([label, val]) => `
-    <div class="kpi-card">
-      <div class="kpi-value">${val}</div>
-      <div class="kpi-label">${label}</div>
-    </div>
-  `).join("");
-
-  $("#briefingTopFocus").innerHTML = b.top_focus.map((t) => `
-    <div class="stack-item">
-      <strong>#${t.id} ${escapeHtml(t.title)}</strong>
-      <div class="muted" style="font-size:12px;">${escapeHtml(t.project_name)} · ${escapeHtml(t.priority)} · ${t.estimated_mins}m</div>
-    </div>
-  `).join("") || `<div class="muted">No open tasks!</div>`;
-
-  $("#briefingOverdue").innerHTML = b.overdue.map((t) => `
-    <div class="stack-item">
-      <strong>#${t.id} ${escapeHtml(t.title)}</strong>
-      <div class="muted" style="font-size:12px;">Due ${escapeHtml(t.due_at || "")}</div>
-    </div>
-  `).join("") || `<div class="muted">Nothing overdue.</div>`;
-
-  $("#habitsList").innerHTML = b.habits.map((h) => `
-    <div class="stack-item" style="display:flex;justify-content:space-between;align-items:center;">
-      <div>
-        <strong>${escapeHtml(h.name)}</strong>
-        <div class="muted" style="font-size:12px;">Streak: ${h.streak} days</div>
-      </div>
-      <button class="${h.checked_today ? "mini-btn" : "btn-primary"}" data-habit="${h.id}">
-        ${h.checked_today ? "Checked ✓" : "Check In"}
-      </button>
-    </div>
-  `).join("");
-
-  $$("#habitsList button[data-habit]").forEach((btn) => {
-    btn.addEventListener("click", async () => {
-      await api(`/api/habits/${btn.dataset.habit}/checkin`, { method: "POST" });
-      loadBriefing();
-    });
-  });
-}
+/* ---------------- Settings (Voice + Ollama) ---------------- */
 
 async function loadSettings() {
-  const data = await api("/api/settings");
-  const s = data.settings;
+  const [sysData, voiceData] = await Promise.all([api("/api/settings"), api("/api/voice/voices")]);
+  const s = sysData.settings;
   $("#settingOllamaUrl").value = s.ollama_base_url || "http://localhost:11434";
   $("#settingOllamaModel").value = s.ollama_model || "qwen2.5:7b";
-  $("#settingEmbedModel").value = s.ollama_embed_model || "nomic-embed-text";
   $("#settingPersona").value = s.persona_prompt || "";
 
-  $("#recommendedModelsList").innerHTML = data.recommended_models.map((m) => `
-    <div class="stack-item" style="display:flex;justify-content:space-between;align-items:center;gap:8px;">
-      <div>
-        <strong class="mono">${escapeHtml(m.name)}</strong> <span class="muted">(${escapeHtml(m.size)})</span>
-        <div class="muted" style="font-size:12px;">${escapeHtml(m.note)}</div>
-      </div>
-      <button class="mini-btn" data-use-model="${escapeHtml(m.name)}">Select</button>
-    </div>
+  state.voiceSettings = {
+    engine: s.voice_engine || "sapi",
+    voice_name: s.voice_name || "Microsoft David Desktop",
+    pitch: Number(s.voice_pitch ?? -3),
+    rate: Number(s.voice_rate ?? -1),
+  };
+
+  $("#settingVoiceEngine").value = state.voiceSettings.engine;
+  $("#settingVoicePitch").value = String(state.voiceSettings.pitch);
+  $("#settingVoiceRate").value = String(state.voiceSettings.rate);
+  $("#pitchValLabel").textContent = String(state.voiceSettings.pitch);
+  $("#rateValLabel").textContent = String(state.voiceSettings.rate);
+
+  const voiceSelect = $("#settingVoiceName");
+  const voices = voiceData.voices || [];
+  voiceSelect.innerHTML = (voices.length ? voices : [{ name: "Microsoft David Desktop", gender: "Male", age: "Adult" }])
+    .map((v) => `<option value="${escapeHtml(v.name)}">${escapeHtml(v.name)} (${v.gender})</option>`)
+    .join("");
+  voiceSelect.value = state.voiceSettings.voice_name;
+
+  $("#recommendedModelsList").innerHTML = sysData.recommended_models.map((m) => `
+    <button type="button" class="chip-btn" data-use-model="${escapeHtml(m.name)}">${escapeHtml(m.name)}</button>
   `).join("");
-
   $$("#recommendedModelsList button[data-use-model]").forEach((b) => {
-    b.addEventListener("click", () => {
-      $("#settingOllamaModel").value = b.dataset.useModel;
-    });
+    b.addEventListener("click", () => { $("#settingOllamaModel").value = b.dataset.useModel; });
   });
-
-  const installed = data.ollama?.models || [];
-  $("#installedModelsList").innerHTML = data.ollama?.connected
-    ? (installed.map((m) => `<div class="stack-item mono">${escapeHtml(m.name)} (${m.size_gb} GB)</div>`).join("") || "Ollama is running, no models pulled yet.")
-    : `Ollama not reachable at ${escapeHtml(data.ollama?.base_url || "")}.`;
 }
+
+/* ---------------- Modals & Events ---------------- */
 
 function openModal(title, bodyHtml) {
   $("#modalTitle").textContent = title;
@@ -421,14 +591,37 @@ function openModal(title, bodyHtml) {
   $("#modalOverlay").classList.remove("hidden");
 }
 
-function closeModal() {
-  $("#modalOverlay").classList.add("hidden");
-}
+function closeModal() { $("#modalOverlay").classList.add("hidden"); }
 
 function setupModals() {
   $("#closeModalBtn").addEventListener("click", closeModal);
-  $("#modalOverlay").addEventListener("click", (e) => {
-    if (e.target === $("#modalOverlay")) closeModal();
+  $("#modalOverlay").addEventListener("click", (e) => { if (e.target === $("#modalOverlay")) closeModal(); });
+
+  $("#openNewSectionBtn").addEventListener("click", () => {
+    openModal("Create Personal Section", `
+      <form id="newSectionForm" class="form-stack">
+        <label><span>Section Name</span><input name="name" type="text" placeholder="e.g., Daily Routine, Study Hub, Ideas" required /></label>
+        <label><span>Icon</span><input name="icon" type="text" value="★" maxlength="4" /></label>
+        <label><span>Section Mode</span>
+          <select name="section_type" class="input-select">
+            <option value="checklist">Checklist & Tasks</option>
+            <option value="notes">Notes & Ideas</option>
+            <option value="prompts">AI Quick Prompts</option>
+          </select>
+        </label>
+        <label><span>Description (optional)</span><input name="description" type="text" /></label>
+        <button type="submit" class="btn-primary">Create Section</button>
+      </form>
+    `);
+    $("#newSectionForm").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const body = Object.fromEntries(new FormData(e.target).entries());
+      const created = await api("/api/sections", { method: "POST", body: JSON.stringify(body) });
+      closeModal();
+      toast(`Created section "${created.name}"`);
+      await loadCustomSections();
+      openCustomSection(created.id);
+    });
   });
 
   $("#openNewProjectBtn").addEventListener("click", () => {
@@ -438,62 +631,40 @@ function setupModals() {
         <label><span>Description</span><input name="description" type="text" /></label>
         <label><span>Priority</span>
           <select name="priority" class="input-select">
-            <option value="medium">Medium</option>
-            <option value="high">High</option>
-            <option value="urgent">Urgent</option>
-            <option value="low">Low</option>
+            <option value="medium">Medium</option><option value="high">High</option><option value="urgent">Urgent</option><option value="low">Low</option>
           </select>
         </label>
-        <label><span>Local Repo Path (optional)</span><input name="repo_path" type="text" placeholder="C:\\path\\to\\project" /></label>
-        <label><span>Goals</span><input name="goals" type="text" /></label>
         <button type="submit" class="btn-primary">Create Project</button>
       </form>
     `);
     $("#newProjectForm").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const fd = new FormData(e.target);
-      await api("/api/projects", {
-        method: "POST",
-        body: JSON.stringify(Object.fromEntries(fd.entries())),
-      });
+      await api("/api/projects", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
       closeModal();
-      toast("Project created");
       loadProjectsAndTasks();
-      refreshHealth();
     });
   });
 
   $("#openNewTaskBtn").addEventListener("click", () => {
-    const projectOpts = `<option value="">Personal / No Project</option>` + state.projects
-      .map((p) => `<option value="${p.id}" ${p.id === state.activeProjectId ? "selected" : ""}>${escapeHtml(p.name)}</option>`)
-      .join("");
+    const projectOpts = `<option value="">Personal</option>` + state.projects.map((p) => `<option value="${p.id}">${escapeHtml(p.name)}</option>`).join("");
     openModal("Create Task", `
       <form id="newTaskForm" class="form-stack">
         <label><span>Title</span><input name="title" type="text" required /></label>
         <label><span>Project</span><select name="project_id" class="input-select">${projectOpts}</select></label>
         <label><span>Priority</span>
           <select name="priority" class="input-select">
-            <option value="medium">Medium</option>
-            <option value="high">High</option>
-            <option value="urgent">Urgent</option>
-            <option value="low">Low</option>
+            <option value="medium">Medium</option><option value="high">High</option><option value="urgent">Urgent</option><option value="low">Low</option>
           </select>
         </label>
-        <label><span>Due Date (optional)</span><input name="due_at" type="date" /></label>
-        <label><span>Estimated Minutes</span><input name="estimated_mins" type="number" value="30" min="5" /></label>
         <button type="submit" class="btn-primary">Create Task</button>
       </form>
     `);
     $("#newTaskForm").addEventListener("submit", async (e) => {
       e.preventDefault();
-      const fd = new FormData(e.target);
-      const body = Object.fromEntries(fd.entries());
+      const body = Object.fromEntries(new FormData(e.target).entries());
       body.project_id = body.project_id ? Number(body.project_id) : null;
-      body.due_at = body.due_at || null;
-      body.estimated_mins = Number(body.estimated_mins || 30);
       await api("/api/tasks", { method: "POST", body: JSON.stringify(body) });
       closeModal();
-      toast("Task created");
       loadProjectsAndTasks();
       refreshHealth();
     });
@@ -501,64 +672,52 @@ function setupModals() {
 }
 
 function bindEvents() {
-  $$(".nav-btn").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
+  $$(".nav-btn[data-view]").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
 
-  $("#globalProjectFilter").addEventListener("change", (e) => {
-    state.activeProjectId = e.target.value ? Number(e.target.value) : null;
-    if (state.activeView === "projects") loadProjectsAndTasks();
-    if (state.activeView === "memory") loadMemories($("#memorySearchInput").value);
+  $("#voiceMicBtn").addEventListener("click", toggleVoiceMic);
+  $("#stopAudioBtn").addEventListener("click", stopSpeaking);
+
+  $("#voiceLoopBtn").addEventListener("click", () => {
+    state.handsFreeLoop = !state.handsFreeLoop;
+    $("#voiceLoopBtn").classList.toggle("active", state.handsFreeLoop);
+    toast(state.handsFreeLoop ? "Hands-Free Voice Mode ON" : "Hands-Free Voice Mode OFF");
+    if (state.handsFreeLoop && !state.isListening) toggleVoiceMic();
+  });
+
+  $("#autoSpeakBtn").addEventListener("click", () => {
+    state.autoSpeak = !state.autoSpeak;
+    $("#autoSpeakBtn").classList.toggle("active", state.autoSpeak);
+    $("#autoSpeakBtn").textContent = state.autoSpeak ? "🔊 Voice ON" : "🔇 Muted";
   });
 
   $("#newChatBtn").addEventListener("click", () => {
     state.activeConversationId = null;
-    $("#chatMessages").innerHTML = `
-      <div class="welcome-card">
-        <h2>New J.A.R.V.I.S. Session</h2>
-        <p>Ready for your next project objective or daily task command.</p>
-      </div>`;
+    $("#chatMessages").innerHTML = `<div class="welcome-card"><h2>New Session Ready</h2><p>Speak or type your next command.</p></div>`;
     loadConversations();
     switchView("chat");
   });
 
-  $("#chatForm").addEventListener("submit", (e) => {
-    e.preventDefault();
-    sendChatMessage($("#chatInput").value);
-  });
-
+  $("#chatForm").addEventListener("submit", (e) => { e.preventDefault(); sendChatMessage($("#chatInput").value); });
   $("#chatInput").addEventListener("keydown", (e) => {
-    if (e.key === "Enter" && !e.shiftKey) {
-      e.preventDefault();
-      sendChatMessage($("#chatInput").value);
-    }
+    if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendChatMessage($("#chatInput").value); }
   });
-
-  $$(".chip-btn").forEach((chip) => {
-    chip.addEventListener("click", () => sendChatMessage(chip.dataset.prompt));
-  });
+  $$(".chip-btn").forEach((c) => c.addEventListener("click", () => sendChatMessage(c.dataset.prompt)));
 
   $("#brainDumpForm").addEventListener("submit", async (e) => {
     e.preventDefault();
     const text = $("#brainDumpInput").value.trim();
     if (!text) return;
-    const res = await api("/api/brain-dump", {
-      method: "POST",
-      body: JSON.stringify({ text, project_id: state.activeProjectId }),
-    });
+    const res = await api("/api/brain-dump", { method: "POST", body: JSON.stringify({ text, project_id: state.activeProjectId }) });
     $("#brainDumpInput").value = "";
-    toast(`Captured ${res.tasks_created.length} task(s) & ${res.memories_created.length} memory(s)`);
-    await Promise.all([refreshHealth(), loadApprovalsAndActivity()]);
+    toast(`Captured ${res.tasks_created.length} task(s)`);
     if (state.activeView === "projects") loadProjectsAndTasks();
-    if (state.activeView === "memory") loadMemories();
+    refreshHealth();
   });
 
   document.addEventListener("keydown", (e) => {
-    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") {
-      e.preventDefault();
-      $("#brainDumpInput").focus();
-    }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "k") { e.preventDefault(); $("#brainDumpInput").focus(); }
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "m") { e.preventDefault(); toggleVoiceMic(); }
   });
-
-  $("#pendingBadgeBtn").addEventListener("click", () => switchView("chat"));
 
   $$("#taskStatusFilters .pill-filter").forEach((pill) => {
     pill.addEventListener("click", () => {
@@ -569,67 +728,91 @@ function bindEvents() {
     });
   });
 
-  $("#memorySearchForm").addEventListener("submit", (e) => {
+  $("#sectionItemCreateForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    loadMemories($("#memorySearchInput").value.trim());
-  });
-  $("#memoryResetBtn").addEventListener("click", () => {
-    $("#memorySearchInput").value = "";
-    loadMemories("");
-  });
-  $("#memoryCreateForm").addEventListener("submit", async (e) => {
-    e.preventDefault();
-    await api("/api/memories", {
+    if (!state.activeSectionId) return;
+    await api(`/api/sections/${state.activeSectionId}/items`, {
       method: "POST",
       body: JSON.stringify({
-        kind: $("#memoryKindSelect").value,
-        content: $("#memoryContentInput").value.trim(),
-        project_id: state.activeProjectId,
+        title: $("#secItemTitle").value.trim(),
+        content: $("#secItemContent").value.trim(),
+        priority: $("#secItemPriority").value,
       }),
     });
-    $("#memoryContentInput").value = "";
-    toast("Memory saved");
-    loadMemories();
-    refreshHealth();
+    $("#secItemTitle").value = "";
+    $("#secItemContent").value = "";
+    loadCustomSections();
   });
 
-  $("#refreshBriefingBtn").addEventListener("click", loadBriefing);
-  $("#habitCreateForm").addEventListener("submit", async (e) => {
+  $("#deleteSectionBtn").addEventListener("click", async () => {
+    if (!state.activeSectionId) return;
+    await api(`/api/sections/${state.activeSectionId}`, { method: "DELETE" });
+    state.activeSectionId = null;
+    toast("Section deleted");
+    await loadCustomSections();
+    switchView("chat");
+  });
+
+  $("#askJarvisSectionBtn").addEventListener("click", () => {
+    const sec = state.sections.find((s) => s.id === state.activeSectionId);
+    if (!sec) return;
+    const summary = sec.items.map((i) => `- ${i.title}${i.is_done ? " (done)" : ""}`).join("\n");
+    switchView("chat");
+    sendChatMessage(`Help me organize my "${sec.name}" section:\n${summary}`);
+  });
+
+  $("#settingVoicePitch").addEventListener("input", (e) => { $("#pitchValLabel").textContent = e.target.value; });
+  $("#settingVoiceRate").addEventListener("input", (e) => { $("#rateValLabel").textContent = e.target.value; });
+
+  $("#voiceSettingsForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const name = $("#habitNameInput").value.trim();
-    if (!name) return;
-    try {
-      await api("/api/habits", { method: "POST", body: JSON.stringify({ name }) });
-      $("#habitNameInput").value = "";
-      loadBriefing();
-    } catch (err) {
-      toast(err.message);
-    }
+    state.voiceSettings = {
+      engine: $("#settingVoiceEngine").value,
+      voice_name: $("#settingVoiceName").value,
+      pitch: Number($("#settingVoicePitch").value),
+      rate: Number($("#settingVoiceRate").value),
+    };
+    await api("/api/settings", {
+      method: "POST",
+      body: JSON.stringify({
+        voice_engine: state.voiceSettings.engine,
+        voice_name: state.voiceSettings.voice_name,
+        voice_pitch: String(state.voiceSettings.pitch),
+        voice_rate: String(state.voiceSettings.rate),
+      }),
+    });
+    toast("Character voice settings saved");
+  });
+
+  $("#testVoiceBtn").addEventListener("click", () => {
+    state.voiceSettings = {
+      engine: $("#settingVoiceEngine").value,
+      voice_name: $("#settingVoiceName").value,
+      pitch: Number($("#settingVoicePitch").value),
+      rate: Number($("#settingVoiceRate").value),
+    };
+    speakCharacterVoice("Good evening, sir. All systems are online and ready for your command.");
   });
 
   $("#settingsForm").addEventListener("submit", async (e) => {
     e.preventDefault();
-    const res = await api("/api/settings", {
+    await api("/api/settings", {
       method: "POST",
       body: JSON.stringify({
         ollama_base_url: $("#settingOllamaUrl").value.trim(),
         ollama_model: $("#settingOllamaModel").value.trim(),
-        ollama_embed_model: $("#settingEmbedModel").value.trim(),
         persona_prompt: $("#settingPersona").value.trim(),
       }),
     });
-    toast("Settings saved");
+    toast("Model settings saved");
     refreshHealth();
-    $("#ollamaDiagResult").textContent = res.ollama.connected
-      ? `Connected to Ollama (${res.ollama.models.length} models detected).`
-      : "Settings saved. Ollama currently unreachable (Fallback Mode active).";
   });
 
   $("#testOllamaBtn").addEventListener("click", async () => {
     const data = await api("/api/settings");
     $("#ollamaDiagResult").textContent = data.ollama.connected
-      ? `Connected to Ollama at ${data.ollama.base_url} (${data.ollama.models.length} models).`
-      : `Not connected: ${data.ollama.error || "Check if 'ollama serve' is running."}`;
+      ? `Connected (${data.ollama.models.length} models).`
+      : `Offline: ${data.ollama.error || "Start Ollama to use local LLM."}`;
   });
 }
 
@@ -639,8 +822,10 @@ async function init() {
   await Promise.all([
     refreshHealth(),
     loadProjectFilterOptions(),
+    loadCustomSections(),
     loadConversations(),
-    loadApprovalsAndActivity(),
+    loadApprovals(),
+    loadSettings(),
   ]);
   setInterval(refreshHealth, 15000);
 }

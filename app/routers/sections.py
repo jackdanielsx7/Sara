@@ -1,0 +1,223 @@
+"""Custom personal sections and Male Character AI Voice TTS routes."""
+
+from __future__ import annotations
+
+import re
+from typing import Any
+
+from fastapi import APIRouter, HTTPException, Request, Response
+
+from app.db import utc_now
+from app.models import (
+    CustomSectionCreate,
+    CustomSectionUpdate,
+    SectionItemCreate,
+    SectionItemUpdate,
+    VoiceSpeakRequest,
+)
+from app.services.voice import list_available_voices, synthesize_character_speech
+
+router = APIRouter(prefix="/api", tags=["sections-and-voice"])
+
+
+def _slugify(text: str) -> str:
+    return re.sub(r"[^a-z0-9]+", "-", text.lower()).strip("-") or "section"
+
+
+def _fetch_sections_with_items(db: Any) -> list[dict[str, Any]]:
+    with db.connect() as conn:
+        sections = conn.execute(
+            "SELECT * FROM custom_sections ORDER BY sort_order ASC, id ASC"
+        ).fetchall()
+        items = conn.execute(
+            "SELECT * FROM section_items ORDER BY is_done ASC, id DESC"
+        ).fetchall()
+
+    by_section: dict[int, list[dict[str, Any]]] = {}
+    for item in items:
+        by_section.setdefault(int(item["section_id"]), []).append(
+            {
+                "id": item["id"],
+                "section_id": item["section_id"],
+                "title": item["title"],
+                "content": item["content"],
+                "is_done": bool(item["is_done"]),
+                "priority": item["priority"],
+                "created_at": item["created_at"],
+                "updated_at": item["updated_at"],
+            }
+        )
+
+    return [
+        {
+            "id": s["id"],
+            "name": s["name"],
+            "slug": s["slug"],
+            "icon": s["icon"],
+            "color": s["color"],
+            "section_type": s["section_type"],
+            "description": s["description"],
+            "items": by_section.get(int(s["id"]), []),
+            "created_at": s["created_at"],
+        }
+        for s in sections
+    ]
+
+
+@router.get("/sections")
+def list_sections(request: Request) -> list[dict[str, Any]]:
+    return _fetch_sections_with_items(request.app.state.db)
+
+
+@router.post("/sections", status_code=201)
+def create_section(payload: CustomSectionCreate, request: Request) -> dict[str, Any]:
+    db = request.app.state.db
+    now = utc_now()
+    slug = _slugify(payload.name)
+    with db.connect() as conn:
+        if conn.execute("SELECT 1 FROM custom_sections WHERE slug = ?", (slug,)).fetchone():
+            next_id = int(conn.execute("SELECT COALESCE(MAX(id), 0) + 1 FROM custom_sections").fetchone()[0])
+            slug = f"{slug}-{next_id}"
+        cur = conn.execute(
+            """
+            INSERT INTO custom_sections (name, slug, icon, color, section_type, description, created_at, updated_at)
+            VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+            """,
+            (
+                payload.name.strip(),
+                slug,
+                payload.icon.strip() or "★",
+                payload.color,
+                payload.section_type,
+                payload.description.strip(),
+                now,
+                now,
+            ),
+        )
+        sid = cur.lastrowid
+    db.log_activity("section.created", f"Created personal section '{payload.name.strip()}'")
+    return next(s for s in _fetch_sections_with_items(db) if s["id"] == sid)
+
+
+@router.patch("/sections/{section_id}")
+def update_section(section_id: int, payload: CustomSectionUpdate, request: Request) -> dict[str, Any]:
+    db = request.app.state.db
+    updates = payload.model_dump(exclude_none=True)
+    if not updates:
+        raise HTTPException(status_code=400, detail="No fields provided")
+    updates["updated_at"] = utc_now()
+    assignments = ", ".join(f"{k} = ?" for k in updates)
+    with db.connect() as conn:
+        cur = conn.execute(f"UPDATE custom_sections SET {assignments} WHERE id = ?", list(updates.values()) + [section_id])
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Section not found")
+    return next(s for s in _fetch_sections_with_items(db) if s["id"] == section_id)
+
+
+@router.delete("/sections/{section_id}")
+def delete_section(section_id: int, request: Request) -> dict[str, Any]:
+    db = request.app.state.db
+    with db.connect() as conn:
+        cur = conn.execute("DELETE FROM custom_sections WHERE id = ?", (section_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Section not found")
+    return {"deleted": True, "id": section_id}
+
+
+@router.post("/sections/{section_id}/items", status_code=201)
+def create_section_item(section_id: int, payload: SectionItemCreate, request: Request) -> dict[str, Any]:
+    db = request.app.state.db
+    now = utc_now()
+    with db.connect() as conn:
+        if not conn.execute("SELECT 1 FROM custom_sections WHERE id = ?", (section_id,)).fetchone():
+            raise HTTPException(status_code=404, detail="Section not found")
+        cur = conn.execute(
+            """
+            INSERT INTO section_items (section_id, title, content, is_done, priority, created_at, updated_at)
+            VALUES (?, ?, ?, 0, ?, ?, ?)
+            """,
+            (section_id, payload.title.strip(), payload.content.strip(), payload.priority, now, now),
+        )
+        row = conn.execute("SELECT * FROM section_items WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return {
+        "id": row["id"],
+        "section_id": row["section_id"],
+        "title": row["title"],
+        "content": row["content"],
+        "is_done": bool(row["is_done"]),
+        "priority": row["priority"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+@router.patch("/sections/items/{item_id}")
+def update_section_item(item_id: int, payload: SectionItemUpdate, request: Request) -> dict[str, Any]:
+    db = request.app.state.db
+    raw = payload.model_dump(exclude_unset=True)
+    if not raw:
+        raise HTTPException(status_code=400, detail="No fields provided")
+    updates: dict[str, Any] = {}
+    for k, v in raw.items():
+        updates[k] = int(bool(v)) if k == "is_done" else v
+    updates["updated_at"] = utc_now()
+    assignments = ", ".join(f"{k} = ?" for k in updates)
+    with db.connect() as conn:
+        cur = conn.execute(f"UPDATE section_items SET {assignments} WHERE id = ?", list(updates.values()) + [item_id])
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Item not found")
+        row = conn.execute("SELECT * FROM section_items WHERE id = ?", (item_id,)).fetchone()
+    return {
+        "id": row["id"],
+        "section_id": row["section_id"],
+        "title": row["title"],
+        "content": row["content"],
+        "is_done": bool(row["is_done"]),
+        "priority": row["priority"],
+        "created_at": row["created_at"],
+        "updated_at": row["updated_at"],
+    }
+
+
+@router.delete("/sections/items/{item_id}")
+def delete_section_item(item_id: int, request: Request) -> dict[str, Any]:
+    db = request.app.state.db
+    with db.connect() as conn:
+        cur = conn.execute("DELETE FROM section_items WHERE id = ?", (item_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Item not found")
+    return {"deleted": True, "id": item_id}
+
+
+@router.get("/voice/voices")
+def get_voices(request: Request) -> dict[str, Any]:
+    s = request.app.state.db.get_settings_map()
+    return {
+        "voices": list_available_voices(),
+        "character_profile": {
+            "label": "J.A.R.V.I.S. — Male, Middle-Aged Character",
+            "voice_name": s.get("voice_name", "Microsoft David Desktop"),
+            "pitch": int(s.get("voice_pitch", "-3")),
+            "rate": int(s.get("voice_rate", "-1")),
+            "engine": s.get("voice_engine", "sapi"),
+            "auto_speak": s.get("voice_auto_speak", "true") == "true",
+        },
+    }
+
+
+@router.post("/voice/speak")
+def speak_text(payload: VoiceSpeakRequest, request: Request) -> Response:
+    s = request.app.state.db.get_settings_map()
+    voice_name = payload.voice_name or s.get("voice_name", "Microsoft David Desktop")
+    pitch = payload.pitch if payload.pitch is not None else int(s.get("voice_pitch", "-3"))
+    rate = payload.rate if payload.rate is not None else int(s.get("voice_rate", "-1"))
+    try:
+        wav_bytes = synthesize_character_speech(
+            text=payload.text,
+            voice_name=voice_name,
+            pitch=pitch,
+            rate=rate,
+        )
+    except Exception as exc:
+        raise HTTPException(status_code=500, detail=f"TTS synthesis failed: {exc}") from exc
+    return Response(content=wav_bytes, media_type="audio/wav")

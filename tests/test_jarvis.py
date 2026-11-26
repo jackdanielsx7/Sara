@@ -182,6 +182,51 @@ class JarvisTestSuite(unittest.TestCase):
         self.assertEqual(res.status_code, 200)
         self.assertEqual(res.json()["settings"]["ollama_model"], "qwen2.5:14b")
 
+    def test_custom_sections_and_voice_commands(self) -> None:
+        sec_res = self.client.post(
+            "/api/sections",
+            json={"name": "Daily Routine", "icon": "⚡", "section_type": "checklist", "description": "My habits"},
+        )
+        self.assertEqual(sec_res.status_code, 201)
+        sec = sec_res.json()
+
+        item_res = self.client.post(
+            f"/api/sections/{sec['id']}/items",
+            json={"title": "Morning workout", "priority": "high"},
+        )
+        self.assertEqual(item_res.status_code, 201)
+        item = item_res.json()
+
+        toggle = self.client.patch(f"/api/sections/items/{item['id']}", json={"is_done": True})
+        self.assertEqual(toggle.status_code, 200)
+        self.assertTrue(toggle.json()["is_done"])
+
+        with patch("app.llm.OllamaClient.chat", side_effect=RuntimeError("offline")):
+            chat_res = self.client.post("/api/chat", json={"message": "Add Drink 2L water to Daily Routine section"})
+        self.assertEqual(chat_res.status_code, 200)
+        self.assertIn("Daily Routine", chat_res.json()["reply"])
+
+        sections = self.client.get("/api/sections").json()
+        routine = next(s for s in sections if s["id"] == sec["id"])
+        self.assertEqual(len(routine["items"]), 2)
+
+        del_res = self.client.delete(f"/api/sections/{sec['id']}")
+        self.assertEqual(del_res.status_code, 200)
+
+    def test_male_character_voice_tts(self) -> None:
+        voices_res = self.client.get("/api/voice/voices")
+        self.assertEqual(voices_res.status_code, 200)
+        profile = voices_res.json()["character_profile"]
+        self.assertIn("Male", profile["label"])
+
+        tts_res = self.client.post(
+            "/api/voice/speak",
+            json={"text": "**Systems online**, sir. Ready for your tasks."},
+        )
+        self.assertEqual(tts_res.status_code, 200)
+        self.assertEqual(tts_res.headers["content-type"], "audio/wav")
+        self.assertTrue(tts_res.content.startswith(b"RIFF"))
+
 
 if __name__ == "__main__":
     unittest.main()

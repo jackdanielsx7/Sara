@@ -17,7 +17,7 @@ from app.config import BASE_DIR, settings
 from app.db import Database
 from app.llm import DEFAULT_PERSONA, JarvisAgent, OllamaClient
 from app.net import close_client
-from app.routers import assistant, projects
+from app.routers import assistant, projects, sections
 from app.services.memory import MemoryService
 from app.tools import ToolExecutor
 
@@ -54,6 +54,12 @@ def create_app(db_path: Path | None = None) -> FastAPI:
             "ollama_num_ctx": str(settings.ollama_num_ctx),
             "workspace_root": str(settings.workspace_root),
             "persona_prompt": DEFAULT_PERSONA,
+            "voice_enabled": "true",
+            "voice_engine": "sapi",
+            "voice_name": "Microsoft David Desktop",
+            "voice_pitch": "-3",
+            "voice_rate": "-1",
+            "voice_auto_speak": "true",
         }
     )
 
@@ -103,6 +109,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
 
     application.include_router(projects.router)
     application.include_router(assistant.router)
+    application.include_router(sections.router)
 
     static_dir = BASE_DIR / "static"
     if static_dir.exists():

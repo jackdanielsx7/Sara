@@ -180,6 +180,39 @@ OLLAMA_TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_custom_section",
+            "description": "Create a new personal custom section for the user's workspace.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "section_type": {"type": "string", "enum": ["checklist", "notes", "prompts"]},
+                    "icon": {"type": "string"},
+                    "description": {"type": "string"},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "add_section_item",
+            "description": "Add an item to a personal custom section by section name or id.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "section_name": {"type": "string"},
+                    "title": {"type": "string"},
+                    "content": {"type": "string"},
+                },
+                "required": ["section_name", "title"],
+            },
+        },
+    },
 ]
 
 CONFIRM_REQUIRED_TOOLS = {"delete_task", "archive_project"}
@@ -471,6 +504,53 @@ class ToolExecutor:
                 if cur.rowcount == 0:
                     raise KeyError(f"Project #{pid} not found")
             return {"archived_project_id": pid}
+
+        if tool_name == "create_custom_section":
+            name = str(args["name"]).strip()
+            now = utc_now()
+            slug = _slugify(name)
+            with self.db.connect() as conn:
+                if conn.execute("SELECT 1 FROM custom_sections WHERE slug = ?", (slug,)).fetchone():
+                    slug = f"{slug}-{len(name)}"
+                cur = conn.execute(
+                    """
+                    INSERT INTO custom_sections (name, slug, icon, color, section_type, description, created_at, updated_at)
+                    VALUES (?, ?, ?, '#38bdf8', ?, ?, ?, ?)
+                    """,
+                    (
+                        name,
+                        slug,
+                        args.get("icon", "★"),
+                        args.get("section_type", "checklist"),
+                        args.get("description", ""),
+                        now,
+                        now,
+                    ),
+                )
+                sid = cur.lastrowid
+            self.db.log_activity("section.created", f"Created personal section '{name}'")
+            return {"id": sid, "name": name}
+
+        if tool_name == "add_section_item":
+            sec_name = str(args["section_name"]).strip()
+            title = str(args["title"]).strip()
+            now = utc_now()
+            with self.db.connect() as conn:
+                sec = conn.execute(
+                    "SELECT id, name FROM custom_sections WHERE LOWER(name) LIKE ? LIMIT 1",
+                    (f"%{sec_name.lower()}%",),
+                ).fetchone()
+                if not sec:
+                    raise KeyError(f"Custom section '{sec_name}' not found")
+                cur = conn.execute(
+                    """
+                    INSERT INTO section_items (section_id, title, content, is_done, priority, created_at, updated_at)
+                    VALUES (?, ?, ?, 0, 'medium', ?, ?)
+                    """,
+                    (sec["id"], title, str(args.get("content", "")), now, now),
+                )
+                item_id = cur.lastrowid
+            return {"id": item_id, "section_id": sec["id"], "section_name": sec["name"], "title": title}
 
         raise ValueError(f"Unknown tool: {tool_name}")
 
