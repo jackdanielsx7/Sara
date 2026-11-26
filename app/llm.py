@@ -344,7 +344,33 @@ class JarvisAgent:
             lines = "\n".join(f"- **#{p['id']} {p['name']}** ({p['done_tasks'] or 0}/{p['total_tasks']} done)" for p in projs)
             return f"**Active Projects:**\n{lines}", events
 
-        if lower.startswith(("add task", "create task", "todo:", "remind me to")):
+        if any(k in lower for k in ("check email", "read email", "my email", "gmail", "inbox")):
+            res = self.tool_executor.invoke("list_emails", {"limit": 5}, conversation_id=conv_id)
+            events.append(res)
+            emails = res["output"]
+            if not emails:
+                return "No emails fetched. Connect your Google account in **Settings → Google & Reminders** first.", events
+            lines = "\n".join(f"- **{e['subject']}** — _{e['from']}_" for e in emails)
+            return f"**Recent Gmail Messages:**\n{lines}", events
+
+        if any(k in lower for k in ("list reminders", "show reminders", "my reminders")):
+            res = self.tool_executor.invoke("list_reminders", {}, conversation_id=conv_id)
+            events.append(res)
+            rems = res["output"]
+            if not rems:
+                return "No pending reminders.", events
+            lines = "\n".join(f"- **#{r['id']}** {r['title']} (`{r['remind_at']}`)" for r in rems)
+            return f"**Upcoming Reminders:**\n{lines}", events
+
+        if lower.startswith(("remind me", "set reminder", "reminder:")):
+            dump = parse_and_store_brain_dump(self.db, self.memory_service, text, default_project_id=project_id)
+            rems = dump.get("reminders_created", [])
+            if rems:
+                r = rems[0]
+                sync_note = " (synced to Google Calendar)" if r.get("google_event_id") else ""
+                return f"Reminder set **#{r['id']}**: _{r['title']}_ at `{r['remind_at']}`{sync_note}", events
+
+        if lower.startswith(("add task", "create task", "todo:")):
             dump = parse_and_store_brain_dump(self.db, self.memory_service, text, default_project_id=project_id)
             created = dump["tasks_created"]
             if created:

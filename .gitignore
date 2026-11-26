@@ -30,6 +30,7 @@ ENV/
 data/*.db
 data/*.db-wal
 data/*.db-shm
+data/google_*.json
 *.log
 
 # Large local voice model weights

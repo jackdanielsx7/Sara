@@ -168,6 +168,19 @@ CREATE TABLE IF NOT EXISTS section_items (
 );
 
 CREATE INDEX IF NOT EXISTS idx_section_items_sec ON section_items(section_id, id);
+
+CREATE TABLE IF NOT EXISTS reminders (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    title TEXT NOT NULL,
+    remind_at TEXT NOT NULL,
+    task_id INTEGER REFERENCES tasks(id) ON DELETE SET NULL,
+    google_event_id TEXT NOT NULL DEFAULT '',
+    email_notify INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'triggered', 'done', 'dismissed')),
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_reminders_status ON reminders(status, remind_at);
 """
 
 

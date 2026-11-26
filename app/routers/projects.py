@@ -10,6 +10,7 @@ from fastapi import APIRouter, HTTPException, Request
 
 from app.db import utc_now
 from app.models import ProjectCreate, ProjectUpdate, TaskCreate, TaskUpdate
+from app.services.reminders import create_reminder_record, parse_remind_at
 
 router = APIRouter(prefix="/api", tags=["projects-and-tasks"])
 
@@ -235,6 +236,8 @@ def create_task(payload: TaskCreate, request: Request) -> dict[str, Any]:
             (tid,),
         ).fetchone()
     db.log_activity("task.created", f"Created task '{payload.title.strip()}'", {"task_id": tid})
+    if payload.remind_at:
+        create_reminder_record(db, payload.title.strip(), parse_remind_at(payload.title, payload.remind_at), task_id=tid)
     return _row_to_task(row)
 
 

@@ -13,7 +13,9 @@ import psutil
 from app.config import settings
 from app.db import Database, utc_now
 from app.services.briefing import build_daily_briefing
+from app.services.google_workspace import list_recent_emails, send_gmail
 from app.services.memory import MemoryService
+from app.services.reminders import create_reminder_record, parse_remind_at
 
 
 def _slugify(name: str) -> str:
@@ -213,9 +215,60 @@ OLLAMA_TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_reminder",
+            "description": "Set a reminder for a task or event (syncs to Google Calendar if connected).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "remind_at": {"type": "string"},
+                },
+                "required": ["title"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_reminders",
+            "description": "List upcoming pending reminders.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_emails",
+            "description": "Read recent emails from the connected Gmail account.",
+            "parameters": {
+                "type": "object",
+                "properties": {"limit": {"type": "integer"}},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "send_email",
+            "description": "Send an email via Gmail (requires user approval).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "to": {"type": "string"},
+                    "subject": {"type": "string"},
+                    "body": {"type": "string"},
+                },
+                "required": ["to", "subject", "body"],
+            },
+        },
+    },
 ]
 
-CONFIRM_REQUIRED_TOOLS = {"delete_task", "archive_project"}
+CONFIRM_REQUIRED_TOOLS = {"delete_task", "archive_project", "send_email"}
 
 
 class ToolExecutor:
@@ -551,6 +604,24 @@ class ToolExecutor:
                 )
                 item_id = cur.lastrowid
             return {"id": item_id, "section_id": sec["id"], "section_name": sec["name"], "title": title}
+
+        if tool_name == "create_reminder":
+            title = str(args["title"]).strip()
+            remind_at = parse_remind_at(title, explicit_iso=args.get("remind_at"))
+            return create_reminder_record(self.db, title, remind_at)
+
+        if tool_name == "list_reminders":
+            with self.db.connect() as conn:
+                rows = conn.execute(
+                    "SELECT id, title, remind_at, google_event_id, status FROM reminders WHERE status = 'pending' ORDER BY remind_at ASC LIMIT 20"
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+        if tool_name == "list_emails":
+            return list_recent_emails(limit=int(args.get("limit", 6)))
+
+        if tool_name == "send_email":
+            return send_gmail(str(args["to"]), str(args["subject"]), str(args["body"]))
 
         raise ValueError(f"Unknown tool: {tool_name}")
 

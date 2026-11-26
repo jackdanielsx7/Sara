@@ -240,6 +240,31 @@ class JarvisTestSuite(unittest.TestCase):
         self.assertEqual(stt_res.status_code, 200)
         self.assertEqual(stt_res.json()["text"], "list my open tasks")
 
+    def test_reminders_google_status_and_ctrl_k_capture(self) -> None:
+        g_status = self.client.get("/api/google/status").json()
+        self.assertIn("connected", g_status)
+
+        dump = self.client.post(
+            "/api/brain-dump",
+            json={"text": "Remind me to review PR tomorrow at 5pm"},
+        ).json()
+        self.assertEqual(len(dump["tasks_created"]), 1)
+        self.assertEqual(len(dump["reminders_created"]), 1)
+
+        t_res = self.client.post(
+            "/api/tasks",
+            json={"title": "Deploy API", "remind_at": "2026-12-01T10:00:00+05:30"},
+        )
+        self.assertEqual(t_res.status_code, 201)
+
+        rems = self.client.get("/api/reminders").json()
+        self.assertGreaterEqual(len(rems), 2)
+
+        with patch("app.llm.OllamaClient.chat", side_effect=RuntimeError("offline")):
+            chat_res = self.client.post("/api/chat", json={"message": "Remind me to stretch in 15 mins"})
+        self.assertEqual(chat_res.status_code, 200)
+        self.assertIn("Reminder set", chat_res.json()["reply"])
+
 
 if __name__ == "__main__":
     unittest.main()

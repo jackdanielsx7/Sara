@@ -66,7 +66,7 @@
           <input
             id="brainDumpInput"
             type="text"
-            placeholder="Quick Capture: 'Deploy API tomorrow urgent' or 'note: prefer dark mode'"
+            placeholder="Quick Capture (Ctrl+K): 'Remind me to call Alex tomorrow 5pm' or 'Fix bug urgent'"
             autocomplete="off"
           />
           <button type="submit" class="btn-secondary">Add</button>
@@ -239,6 +239,7 @@
         <div class="settings-tabs" id="settingsTabs">
           <button type="button" class="pill-filter active" data-stab="voice">🎙 Voice & Speech</button>
           <button type="button" class="pill-filter" data-stab="model">🧠 AI Model (Ollama)</button>
+          <button type="button" class="pill-filter" data-stab="google">📧 Google & Reminders</button>
           <button type="button" class="pill-filter" data-stab="specs">🖥 System & Workspace</button>
         </div>
 
@@ -323,6 +324,38 @@
               <div id="installedModelsList" class="muted">Checking...</div>
             </div>
           </form>
+        </div>
+
+        <div class="settings-pane" id="stab-google">
+          <div class="system-grid">
+            <div class="panel-card form-stack">
+              <h3>Google Email & Calendar Sync</h3>
+              <div id="googleStatusBox" class="muted">Checking Google connection...</div>
+              <label>
+                <span>Upload Google OAuth Desktop credentials.json</span>
+                <input id="googleCredsFile" type="file" accept=".json" />
+              </label>
+              <div class="form-actions">
+                <button type="button" id="uploadGoogleCredsBtn" class="btn-secondary">Upload Credentials</button>
+                <button type="button" id="connectGoogleBtn" class="btn-primary">Connect Google Account</button>
+              </div>
+              <div class="section-header" style="margin-top:8px;">
+                <span class="section-label">Recent Gmail Inbox</span>
+                <button type="button" id="refreshEmailsBtn" class="mini-btn">↻ Refresh</button>
+              </div>
+              <div id="googleEmailsList" class="specs-list muted">Not connected yet.</div>
+            </div>
+
+            <div class="panel-card form-stack">
+              <h3>Reminders (Local + Google Calendar)</h3>
+              <form id="reminderCreateForm" class="inline-form">
+                <input id="reminderTitleInput" type="text" placeholder="Reminder title (e.g. Call client)" required />
+                <input id="reminderTimeInput" type="datetime-local" />
+                <button type="submit" class="btn-primary">+ Set</button>
+              </form>
+              <div id="remindersList" class="specs-list muted">No reminders set.</div>
+            </div>
+          </div>
         </div>
 
         <div class="settings-pane" id="stab-specs">

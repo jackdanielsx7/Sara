@@ -44,6 +44,7 @@ class TaskCreate(BaseModel):
     due_at: str | None = None
     estimated_mins: int = Field(default=30, ge=1, le=2400)
     tags: list[str] = Field(default_factory=list)
+    remind_at: str | None = None
 
 
 class TaskUpdate(BaseModel):
@@ -129,6 +130,27 @@ class VoiceSpeakRequest(BaseModel):
     pitch: int | None = Field(default=None, ge=-10, le=10)
     rate: int | None = Field(default=None, ge=-10, le=10)
     voice_name: str | None = None
+
+
+ReminderStatus = Literal["pending", "triggered", "done", "dismissed"]
+
+
+class ReminderCreate(BaseModel):
+    title: str = Field(..., min_length=1, max_length=240)
+    remind_at: str | None = None
+    task_id: int | None = None
+    email_notify: bool = False
+
+
+class ReminderUpdate(BaseModel):
+    status: ReminderStatus | None = None
+    remind_at: str | None = None
+
+
+class EmailSendRequest(BaseModel):
+    to: str = Field(..., min_length=3, max_length=200)
+    subject: str = Field(..., min_length=1, max_length=240)
+    body: str = Field(..., min_length=1, max_length=8000)
 
 
 class HabitCreate(BaseModel):

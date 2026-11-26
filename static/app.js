@@ -751,9 +751,65 @@ async function loadSettings() {
     <div class="spec-row"><span>Disk Free</span><strong>${sys.disk_free_gb ?? "--"} GB</strong></div>
     <div class="spec-row"><span>Active Projects</span><strong>${cnt.projects ?? 0}</strong></div>
     <div class="spec-row"><span>Open Tasks</span><strong>${cnt.open_tasks ?? 0}</strong></div>
-    <div class="spec-row"><span>Personal Sections</span><strong>${state.sections.length}</strong></div>
     <div class="spec-row"><span>Stored Memories</span><strong>${cnt.memories ?? 0}</strong></div>
   `;
+
+  await loadGoogleAndReminders();
+}
+
+async function loadGoogleAndReminders() {
+  const [gStatus, reminders] = await Promise.all([
+    api("/api/google/status"),
+    api("/api/reminders"),
+  ]);
+
+  const statusBox = $("#googleStatusBox");
+  if (statusBox) {
+    statusBox.innerHTML = gStatus.connected
+      ? `<span class="tool-pill">Connected: ${escapeHtml(gStatus.email || "Google Account")}</span>`
+      : gStatus.credentials_present
+        ? `Credentials uploaded. Click <strong>Connect Google Account</strong> to authorize Gmail & Calendar.`
+        : `Not connected. Upload your Google OAuth Desktop <code>credentials.json</code> to enable Gmail & Calendar sync.`;
+  }
+
+  if (gStatus.connected) {
+    const emailData = await api("/api/google/emails?limit=5");
+    $("#googleEmailsList").innerHTML = (emailData.emails || []).map((em) => `
+      <div class="spec-row" style="flex-direction:column;gap:2px;">
+        <strong>${escapeHtml(em.subject)}</strong>
+        <span class="muted" style="font-size:11.5px;">${escapeHtml(em.from)}</span>
+      </div>
+    `).join("") || `<div class="muted">Inbox empty.</div>`;
+  }
+
+  const remList = $("#remindersList");
+  if (remList) {
+    remList.innerHTML = reminders.map((r) => `
+      <div class="spec-row" style="align-items:center;">
+        <div>
+          <strong style="${r.status === "done" ? "text-decoration:line-through;opacity:0.6;" : ""}">${escapeHtml(r.title)}</strong>
+          <div class="muted" style="font-size:11.5px;">${escapeHtml(r.remind_at.replace("T", " ").slice(0, 16))}${r.google_event_id ? " · Google Synced" : ""}</div>
+        </div>
+        <div style="display:flex;gap:6px;">
+          ${r.status === "pending" ? `<button class="mini-btn" data-rem-done="${r.id}">✓</button>` : ""}
+          <button class="mini-btn" data-rem-del="${r.id}">✕</button>
+        </div>
+      </div>
+    `).join("") || `<div class="muted">No reminders set.</div>`;
+
+    remList.querySelectorAll("button[data-rem-done]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        await api(`/api/reminders/${b.dataset.remDone}`, { method: "PATCH", body: JSON.stringify({ status: "done" }) });
+        loadGoogleAndReminders();
+      });
+    });
+    remList.querySelectorAll("button[data-rem-del]").forEach((b) => {
+      b.addEventListener("click", async () => {
+        await api(`/api/reminders/${b.dataset.remDel}`, { method: "DELETE" });
+        loadGoogleAndReminders();
+      });
+    });
+  }
 }
 
 /* ---------------- Modals & Events ---------------- */
@@ -829,6 +885,7 @@ function setupModals() {
             <option value="medium">Medium</option><option value="high">High</option><option value="urgent">Urgent</option><option value="low">Low</option>
           </select>
         </label>
+        <label><span>Set Reminder (optional)</span><input name="remind_at" type="datetime-local" /></label>
         <button type="submit" class="btn-primary">Create Task</button>
       </form>
     `);
@@ -836,6 +893,7 @@ function setupModals() {
       e.preventDefault();
       const body = Object.fromEntries(new FormData(e.target).entries());
       body.project_id = body.project_id ? Number(body.project_id) : null;
+      body.remind_at = body.remind_at || null;
       await api("/api/tasks", { method: "POST", body: JSON.stringify(body) });
       closeModal();
       loadProjectsAndTasks();
@@ -888,8 +946,10 @@ function bindEvents() {
     if (!text) return;
     const res = await api("/api/brain-dump", { method: "POST", body: JSON.stringify({ text, project_id: state.activeProjectId }) });
     $("#brainDumpInput").value = "";
-    toast(`Captured ${res.tasks_created.length} task(s)`);
+    const remCount = (res.reminders_created || []).length;
+    toast(`Captured ${res.tasks_created.length} task(s)${remCount ? ` & ${remCount} reminder(s)` : ""}`);
     if (state.activeView === "projects") loadProjectsAndTasks();
+    if (state.activeView === "system") loadGoogleAndReminders();
     refreshHealth();
   });
 
@@ -1035,6 +1095,41 @@ function bindEvents() {
     toast("Workspace path saved");
   });
 
+  $("#uploadGoogleCredsBtn")?.addEventListener("click", async () => {
+    const file = $("#googleCredsFile")?.files?.[0];
+    if (!file) { toast("Select a credentials.json file first"); return; }
+    const fd = new FormData();
+    fd.append("file", file);
+    const res = await fetch("/api/google/credentials", { method: "POST", body: fd });
+    if (!res.ok) { toast("Invalid credentials.json"); return; }
+    toast("Google credentials uploaded");
+    loadGoogleAndReminders();
+  });
+
+  $("#connectGoogleBtn")?.addEventListener("click", async () => {
+    try {
+      const res = await api("/api/google/connect", { method: "POST" });
+      toast(`Connected: ${res.email || "Google"}`);
+      loadGoogleAndReminders();
+    } catch (err) {
+      toast(err.message);
+    }
+  });
+
+  $("#refreshEmailsBtn")?.addEventListener("click", loadGoogleAndReminders);
+
+  $("#reminderCreateForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const title = $("#reminderTitleInput").value.trim();
+    const remindAt = $("#reminderTimeInput").value || null;
+    if (!title) return;
+    await api("/api/reminders", { method: "POST", body: JSON.stringify({ title, remind_at: remindAt }) });
+    $("#reminderTitleInput").value = "";
+    $("#reminderTimeInput").value = "";
+    toast("Reminder set");
+    loadGoogleAndReminders();
+  });
+
   $("#testOllamaBtn").addEventListener("click", async () => {
     const data = await api("/api/settings");
     $("#ollamaDiagResult").textContent = data.ollama.connected
@@ -1126,6 +1221,20 @@ function startIstClock() {
   setInterval(tick, 1000);
 }
 
+async function checkDueReminders() {
+  try {
+    const pending = await api("/api/reminders?status=pending");
+    const now = Date.now();
+    for (const r of pending) {
+      const due = Date.parse(r.remind_at);
+      if (!Number.isNaN(due) && due <= now) {
+        toast(`⏰ Reminder: ${r.title}`);
+        await api(`/api/reminders/${r.id}`, { method: "PATCH", body: JSON.stringify({ status: "triggered" }) });
+      }
+    }
+  } catch (_) {}
+}
+
 async function init() {
   bindEvents();
   setupModals();
@@ -1140,6 +1249,7 @@ async function init() {
     loadSettings(),
   ]);
   setInterval(refreshHealth, 15000);
+  setInterval(checkDueReminders, 30000);
 }
 
 init();

@@ -9,6 +9,7 @@ from typing import Any
 
 from app.db import Database, utc_now
 from app.services.memory import MemoryService
+from app.services.reminders import create_reminder_record, parse_remind_at
 
 PRIORITY_WEIGHT = {"urgent": 4, "high": 3, "medium": 2, "low": 1}
 
@@ -189,6 +190,7 @@ def parse_and_store_brain_dump(
     today = datetime.now(timezone.utc).date()
     created_tasks: list[dict[str, Any]] = []
     created_memories: list[dict[str, Any]] = []
+    created_reminders: list[dict[str, Any]] = []
     now = utc_now()
 
     for chunk in chunks:
@@ -278,11 +280,17 @@ def parse_and_store_brain_dump(
                 }
             )
 
+        if "remind" in lower or re.search(r"\b(?:at\s+\d{1,2}|\d{1,2}\s*(?:am|pm)|in\s+\d+\s*(?:min|mins|hr|hrs))\b", lower):
+            created_reminders.append(
+                create_reminder_record(db, clean_title, parse_remind_at(chunk), task_id=task_id)
+            )
+
     db.log_activity(
         "brain_dump.processed",
-        f"Processed brain dump into {len(created_tasks)} tasks and {len(created_memories)} memories",
+        f"Processed brain dump into {len(created_tasks)} tasks, {len(created_reminders)} reminders, and {len(created_memories)} memories",
     )
     return {
         "tasks_created": created_tasks,
         "memories_created": created_memories,
+        "reminders_created": created_reminders,
     }
