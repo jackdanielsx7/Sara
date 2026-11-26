@@ -174,6 +174,11 @@ class JarvisTestSuite(unittest.TestCase):
         self.assertEqual(data["tool_events"][0]["tool_name"], "create_task")
         self.assertIn("benchmark task", data["reply"].lower())
 
+        convs = self.client.get("/api/conversations").json()
+        self.assertTrue(any(c["id"] == data["conversation_id"] for c in convs))
+        del_conv = self.client.delete(f"/api/conversations/{data['conversation_id']}")
+        self.assertEqual(del_conv.status_code, 200)
+
         tasks = self.client.get("/api/tasks").json()
         self.assertTrue(any(t["title"] == "Benchmark qwen2.5:7b latency" for t in tasks))
 

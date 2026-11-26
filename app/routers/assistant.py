@@ -69,20 +69,33 @@ def chat(payload: ChatRequest, request: Request) -> dict[str, Any]:
 
 
 @router.get("/conversations")
-def list_conversations(request: Request, limit: int = 20) -> list[dict[str, Any]]:
+def list_conversations(request: Request, limit: int = 50) -> list[dict[str, Any]]:
     db = request.app.state.db
     with db.connect() as conn:
         rows = conn.execute(
             """
-            SELECT c.id, c.project_id, p.name AS project_name, c.title, c.created_at, c.updated_at
+            SELECT c.id, c.project_id, p.name AS project_name, c.title, c.created_at, c.updated_at,
+                   COUNT(m.id) AS message_count
             FROM conversations c
             LEFT JOIN projects p ON p.id = c.project_id
+            LEFT JOIN messages m ON m.conversation_id = c.id
+            GROUP BY c.id
             ORDER BY c.updated_at DESC, c.id DESC
             LIMIT ?
             """,
             (limit,),
         ).fetchall()
     return [dict(r) for r in rows]
+
+
+@router.delete("/conversations/{conversation_id}")
+def delete_conversation(conversation_id: int, request: Request) -> dict[str, Any]:
+    db = request.app.state.db
+    with db.connect() as conn:
+        cur = conn.execute("DELETE FROM conversations WHERE id = ?", (conversation_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Conversation not found")
+    return {"deleted": True, "id": conversation_id}
 
 
 @router.get("/conversations/{conversation_id}/messages")

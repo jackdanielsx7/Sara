@@ -26,13 +26,16 @@
         <button class="nav-btn" data-view="projects">
           <span class="nav-icon">◫</span> Projects & Tasks
         </button>
+        <button class="nav-btn" data-view="sessions">
+          <span class="nav-icon">◷</span> Sessions
+        </button>
         <button class="nav-btn" data-view="system">
           <span class="nav-icon">⚙</span> Settings
         </button>
       </nav>
 
       <!-- User's Personal Custom Sections -->
-      <div class="sidebar-section">
+      <div class="sidebar-section" style="flex:1;">
         <div class="section-header">
           <span class="section-label">My Sections</span>
           <button id="openNewSectionBtn" class="mini-btn">+ Create</button>
@@ -47,12 +50,10 @@
         </select>
       </div>
 
-      <div class="sidebar-section sessions-box">
-        <div class="section-header">
-          <span class="section-label">Sessions</span>
-          <button id="newChatBtn" class="mini-btn">+ New</button>
-        </div>
-        <div id="conversationList" class="conversation-list"></div>
+      <!-- Bottom-Left Unified Jarvis Indian Standard Time Clock -->
+      <div class="ist-clock-box" id="istClockBox">
+        <div class="ist-clock-time" id="istClockTime">--:--:-- --</div>
+        <div class="ist-clock-date" id="istClockDate">---, -- --- ----</div>
       </div>
     </aside>
 
@@ -164,7 +165,34 @@
         </div>
       </section>
 
-      <!-- VIEW 3: User's Custom Personal Section -->
+      <!-- VIEW 3: Sessions & History Manager -->
+      <section id="view-sessions" class="view">
+        <div class="view-header">
+          <div>
+            <h2>Sessions & History</h2>
+            <p>Browse, search, resume, or clean up all conversation sessions.</p>
+          </div>
+          <div class="header-actions">
+            <input id="sessionSearchInput" type="text" placeholder="Search sessions..." />
+            <button id="newChatBtn" class="btn-primary">+ New Session</button>
+          </div>
+        </div>
+
+        <div class="sessions-workspace">
+          <div id="sessionsManagerList" class="sessions-manager-list"></div>
+          <div class="panel-card session-preview-card">
+            <div class="section-header" style="margin-bottom:12px;">
+              <h3 id="sessionPreviewTitle" style="margin:0;">Select a Session</h3>
+              <button id="resumeSessionBtn" class="btn-primary hidden">Resume in Command Center</button>
+            </div>
+            <div id="sessionPreviewMessages" class="session-preview-messages muted">
+              Click any session on the left to inspect its full conversation history.
+            </div>
+          </div>
+        </div>
+      </section>
+
+      <!-- VIEW 4: User's Custom Personal Section -->
       <section id="view-custom-section" class="view">
         <div class="view-header">
           <div class="custom-sec-heading">

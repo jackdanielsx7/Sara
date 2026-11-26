@@ -261,6 +261,7 @@ function switchView(viewName) {
   }
   $$(".view").forEach((sec) => sec.classList.toggle("active", sec.id === `view-${viewName}`));
   if (viewName === "projects") loadProjectsAndTasks();
+  if (viewName === "sessions") loadConversations();
   if (viewName === "system") loadSettings();
 }
 
@@ -375,17 +376,72 @@ function renderCustomSectionView(sectionId) {
 
 /* ---------------- Chat & Approvals ---------------- */
 
+let _cachedConversations = [];
+let _previewSessionId = null;
+
 async function loadConversations() {
-  const convs = await api("/api/conversations");
-  const list = $("#conversationList");
-  list.innerHTML = convs.map((c) => `
-    <button class="conv-item ${c.id === state.activeConversationId ? "active" : ""}" data-id="${c.id}">
-      ${escapeHtml(c.title)}
-    </button>
-  `).join("");
-  list.querySelectorAll(".conv-item").forEach((btn) => {
-    btn.addEventListener("click", () => openConversation(Number(btn.dataset.id)));
+  _cachedConversations = await api("/api/conversations");
+  renderSessionsList();
+}
+
+function renderSessionsList() {
+  const list = $("#sessionsManagerList");
+  if (!list) return;
+  const query = ($("#sessionSearchInput")?.value || "").trim().toLowerCase();
+  const filtered = _cachedConversations.filter((c) => !query || c.title.toLowerCase().includes(query));
+
+  list.innerHTML = filtered.map((c) => `
+    <div class="session-card ${c.id === (_previewSessionId || state.activeConversationId) ? "active" : ""}" data-sid="${c.id}">
+      <div class="project-top">
+        <strong style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">${escapeHtml(c.title)}</strong>
+        <button class="mini-btn" data-del-session="${c.id}" title="Delete session">✕</button>
+      </div>
+      <div class="muted" style="font-size:11.5px;">
+        ${c.project_name ? `${escapeHtml(c.project_name)} · ` : ""}${c.message_count ?? 0} msgs · ${escapeHtml((c.updated_at || "").slice(0, 10))}
+      </div>
+    </div>
+  `).join("") || `<div class="muted">No sessions found.</div>`;
+
+  list.querySelectorAll(".session-card").forEach((card) => {
+    card.addEventListener("click", (e) => {
+      if (e.target.closest("button[data-del-session]")) return;
+      previewSession(Number(card.dataset.sid));
+    });
   });
+
+  list.querySelectorAll("button[data-del-session]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const sid = Number(btn.dataset.delSession);
+      await api(`/api/conversations/${sid}`, { method: "DELETE" });
+      if (state.activeConversationId === sid) state.activeConversationId = null;
+      if (_previewSessionId === sid) {
+        _previewSessionId = null;
+        $("#sessionPreviewTitle").textContent = "Select a Session";
+        $("#sessionPreviewMessages").innerHTML = `<span class="muted">Session deleted.</span>`;
+        $("#resumeSessionBtn").classList.add("hidden");
+      }
+      toast("Session deleted");
+      loadConversations();
+    });
+  });
+}
+
+async function previewSession(convId) {
+  _previewSessionId = convId;
+  renderSessionsList();
+  const conv = _cachedConversations.find((c) => c.id === convId);
+  $("#sessionPreviewTitle").textContent = conv ? conv.title : `Session #${convId}`;
+  $("#resumeSessionBtn").classList.remove("hidden");
+  $("#resumeSessionBtn").onclick = () => openConversation(convId);
+
+  const msgs = await api(`/api/conversations/${convId}/messages`);
+  const box = $("#sessionPreviewMessages");
+  box.innerHTML = msgs.map((m) => `
+    <div class="msg-bubble ${m.role === "user" ? "msg-user" : "msg-assistant"}" style="max-width:92%;">
+      <div>${escapeHtml(m.content)}</div>
+      <div class="msg-meta"><span>${escapeHtml(m.role)}</span><span>${escapeHtml((m.created_at || "").replace("T", " ").slice(0, 19))}</span></div>
+    </div>
+  `).join("") || `<div class="muted">Empty session.</div>`;
 }
 
 async function openConversation(convId) {
@@ -736,6 +792,8 @@ function bindEvents() {
     $("#settingAutoSpeak").checked = state.autoSpeak;
   });
 
+  $("#sessionSearchInput")?.addEventListener("input", renderSessionsList);
+
   $("#newChatBtn").addEventListener("click", () => {
     state.activeConversationId = null;
     $("#chatMessages").innerHTML = `<div class="welcome-card"><h2>New Session Ready</h2><p>Speak or type your next command.</p></div>`;
@@ -964,10 +1022,40 @@ function setupSelectionReadPopup() {
   });
 }
 
+function startIstClock() {
+  const timeEl = $("#istClockTime");
+  const dateEl = $("#istClockDate");
+  if (!timeEl || !dateEl) return;
+
+  const timeFmt = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    hour: "2-digit",
+    minute: "2-digit",
+    second: "2-digit",
+    hour12: true,
+  });
+  const dateFmt = new Intl.DateTimeFormat("en-IN", {
+    timeZone: "Asia/Kolkata",
+    weekday: "long",
+    day: "2-digit",
+    month: "short",
+    year: "numeric",
+  });
+
+  const tick = () => {
+    const now = new Date();
+    timeEl.textContent = `${timeFmt.format(now).toUpperCase()} IST`;
+    dateEl.textContent = dateFmt.format(now);
+  };
+  tick();
+  setInterval(tick, 1000);
+}
+
 async function init() {
   bindEvents();
   setupModals();
   setupSelectionReadPopup();
+  startIstClock();
   await Promise.all([
     refreshHealth(),
     loadProjectFilterOptions(),
