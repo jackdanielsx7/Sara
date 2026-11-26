@@ -16,7 +16,6 @@
         </div>
         <div>
           <div class="brand-title">SARA AGENT</div>
-          <div class="brand-sub" id="engineStatusText">Initializing...</div>
         </div>
       </div>
 
@@ -28,7 +27,7 @@
           <span class="nav-icon">◫</span> Projects & Tasks
         </button>
         <button class="nav-btn" data-view="system">
-          <span class="nav-icon">⚙</span> Voice & Model
+          <span class="nav-icon">⚙</span> Settings
         </button>
       </nav>
 
@@ -202,18 +201,28 @@
         <div id="sectionItemsList" class="tasks-list"></div>
       </section>
 
-      <!-- VIEW 4: Voice & Model Settings -->
+      <!-- VIEW 4: Versatile Settings Section -->
       <section id="view-system" class="view">
         <div class="view-header">
           <div>
-            <h2>Voice Character & Local AI Model</h2>
-            <p>Configure your Male, Middle-Aged Character AI Voice and local Ollama model.</p>
+            <h2>Settings & Specifications</h2>
+            <p>Configure Voice, Local AI Models, Workspace paths, and inspect system specifications.</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" id="refreshSpecsBtn" class="btn-secondary">↻ Refresh Specs</button>
+            <button type="button" id="exportDataBtn" class="btn-secondary">⬇ Export Backup</button>
           </div>
         </div>
 
-        <div class="system-grid">
+        <div class="settings-tabs" id="settingsTabs">
+          <button type="button" class="pill-filter active" data-stab="voice">🎙 Voice & Speech</button>
+          <button type="button" class="pill-filter" data-stab="model">🧠 AI Model (Ollama)</button>
+          <button type="button" class="pill-filter" data-stab="specs">🖥 System & Workspace</button>
+        </div>
+
+        <div class="settings-pane active" id="stab-voice">
           <form id="voiceSettingsForm" class="panel-card form-stack">
-            <h3>Male Character AI Voice (TTS)</h3>
+            <h3>Male Character AI Voice (TTS & Mic)</h3>
             <label>
               <span>Voice Engine</span>
               <select id="settingVoiceEngine" class="input-select">
@@ -226,41 +235,91 @@
               <span>Voice Actor</span>
               <select id="settingVoiceName" class="input-select"></select>
             </label>
-            <label>
-              <span>Character Pitch (Deep Middle-Aged: -3): <strong id="pitchValLabel">-3</strong></span>
-              <input id="settingVoicePitch" type="range" min="-8" max="4" step="1" value="-3" />
-            </label>
-            <label>
-              <span>Speaking Cadence (Measured: -1): <strong id="rateValLabel">-1</strong></span>
-              <input id="settingVoiceRate" type="range" min="-5" max="5" step="1" value="-1" />
+            <div class="form-row-2">
+              <label>
+                <span>Character Pitch (Deep Middle-Aged: -3): <strong id="pitchValLabel">-3</strong></span>
+                <input id="settingVoicePitch" type="range" min="-8" max="4" step="1" value="-3" />
+              </label>
+              <label>
+                <span>Speaking Cadence (Measured: -1): <strong id="rateValLabel">-1</strong></span>
+                <input id="settingVoiceRate" type="range" min="-5" max="5" step="1" value="-1" />
+              </label>
+            </div>
+            <label class="checkbox-row">
+              <input id="settingAutoSpeak" type="checkbox" checked />
+              <span>Automatically speak SARA AGENT replies aloud</span>
             </label>
             <div class="form-actions">
-              <button type="submit" class="btn-primary">Save Voice</button>
+              <button type="submit" class="btn-primary">Save Voice Settings</button>
               <button type="button" id="testVoiceBtn" class="btn-secondary">▶ Test Character Voice</button>
             </div>
           </form>
+        </div>
 
+        <div class="settings-pane" id="stab-model">
           <form id="settingsForm" class="panel-card form-stack">
-            <h3>Local AI Model (Ollama)</h3>
+            <h3>Local AI Model Configuration (Ollama)</h3>
+            <div class="form-row-2">
+              <label>
+                <span>Ollama Base URL</span>
+                <input id="settingOllamaUrl" type="text" required />
+              </label>
+              <label>
+                <span>Active Medium Model</span>
+                <input id="settingOllamaModel" type="text" required />
+              </label>
+            </div>
+            <div class="form-row-2">
+              <label>
+                <span>Embedding Model</span>
+                <input id="settingEmbedModel" type="text" />
+              </label>
+              <label>
+                <span>Context Window (Tokens)</span>
+                <input id="settingNumCtx" type="number" min="1024" max="32768" step="512" value="4096" />
+              </label>
+            </div>
             <label>
-              <span>Ollama Base URL</span>
-              <input id="settingOllamaUrl" type="text" required />
-            </label>
-            <label>
-              <span>Active Medium Model</span>
-              <input id="settingOllamaModel" type="text" required />
+              <span>Model Keep-Alive Duration</span>
+              <input id="settingKeepAlive" type="text" placeholder="30m" />
             </label>
             <label>
               <span>System Persona</span>
               <textarea id="settingPersona" rows="3"></textarea>
             </label>
             <div class="form-actions">
-              <button type="submit" class="btn-primary">Save Model</button>
-              <button type="button" id="testOllamaBtn" class="btn-secondary">Test Ollama</button>
+              <button type="submit" class="btn-primary">Save Model Settings</button>
+              <button type="button" id="testOllamaBtn" class="btn-secondary">Test Ollama Connection</button>
             </div>
             <div id="ollamaDiagResult" class="muted"></div>
-            <div id="recommendedModelsList" class="chip-row"></div>
+            <div>
+              <div class="section-label" style="margin-bottom:6px;">Recommended Medium Models</div>
+              <div id="recommendedModelsList" class="chip-row"></div>
+            </div>
+            <div>
+              <div class="section-label" style="margin:10px 0 6px;">Installed Local Models</div>
+              <div id="installedModelsList" class="muted">Checking...</div>
+            </div>
           </form>
+        </div>
+
+        <div class="settings-pane" id="stab-specs">
+          <div class="system-grid">
+            <form id="workspaceSettingsForm" class="panel-card form-stack">
+              <h3>Workspace Specification</h3>
+              <label>
+                <span>Default Workspace Root</span>
+                <input id="settingWorkspaceRoot" type="text" />
+              </label>
+              <div class="form-actions">
+                <button type="submit" class="btn-primary">Save Workspace</button>
+              </div>
+            </form>
+            <div class="panel-card">
+              <h3>Live Hardware & Database Specs</h3>
+              <div id="systemSpecsBody" class="specs-list muted">Loading specifications...</div>
+            </div>
+          </div>
         </div>
       </section>
     </main>

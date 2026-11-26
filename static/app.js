@@ -269,7 +269,6 @@ async function refreshHealth() {
     const h = await api("/api/health");
     const online = h.ollama?.connected;
     $("#reactorRing").classList.toggle("offline", !online);
-    $("#engineStatusText").textContent = online ? `Ollama (${h.active_model})` : "Local Fallback Mode";
     $("#miniCpu").textContent = `${h.system.cpu_percent}%`;
     $("#miniRam").textContent = `${h.system.memory_percent}%`;
     $("#miniModel").textContent = h.active_model;
@@ -277,9 +276,7 @@ async function refreshHealth() {
     const pending = h.counts.pending_approvals || 0;
     $("#pendingCount").textContent = String(pending);
     $("#pendingBadgeBtn").classList.toggle("hidden", pending === 0);
-  } catch (_) {
-    $("#engineStatusText").textContent = "Disconnected";
-  }
+  } catch (_) {}
 }
 
 async function loadProjectFilterOptions() {
@@ -567,15 +564,28 @@ async function loadProjectsAndTasks() {
 /* ---------------- Settings (Voice + Ollama) ---------------- */
 
 async function loadSettings() {
-  const [sysData, voiceData] = await Promise.all([api("/api/settings"), api("/api/voice/voices")]);
+  const [sysData, voiceData, healthData] = await Promise.all([
+    api("/api/settings"),
+    api("/api/voice/voices"),
+    api("/api/health"),
+  ]);
   const s = sysData.settings;
   $("#settingOllamaUrl").value = s.ollama_base_url || "http://localhost:11434";
   $("#settingOllamaModel").value = s.ollama_model || "qwen2.5:7b";
+  $("#settingEmbedModel").value = s.ollama_embed_model || "nomic-embed-text";
+  $("#settingNumCtx").value = s.ollama_num_ctx || "4096";
+  $("#settingKeepAlive").value = s.ollama_keep_alive || "30m";
   $("#settingPersona").value = s.persona_prompt || "";
+  $("#settingWorkspaceRoot").value = s.workspace_root || "";
+
+  state.autoSpeak = (s.voice_auto_speak ?? "true") === "true";
+  $("#settingAutoSpeak").checked = state.autoSpeak;
+  $("#autoSpeakBtn").classList.toggle("active", state.autoSpeak);
+  $("#autoSpeakBtn").textContent = state.autoSpeak ? "🔊 Voice ON" : "🔇 Muted";
 
   state.voiceSettings = {
-    engine: s.voice_engine || "sapi",
-    voice_name: s.voice_name || "Microsoft David Desktop",
+    engine: s.voice_engine || "piper",
+    voice_name: s.voice_name || "en_US-hfc_male-medium",
     pitch: Number(s.voice_pitch ?? -3),
     rate: Number(s.voice_rate ?? -1),
   };
@@ -588,17 +598,34 @@ async function loadSettings() {
 
   const voiceSelect = $("#settingVoiceName");
   const voices = voiceData.voices || [];
-  voiceSelect.innerHTML = (voices.length ? voices : [{ name: "Microsoft David Desktop", gender: "Male", age: "Adult" }])
-    .map((v) => `<option value="${escapeHtml(v.name)}">${escapeHtml(v.name)} (${v.gender})</option>`)
+  voiceSelect.innerHTML = (voices.length ? voices : [{ name: "en_US-hfc_male-medium", gender: "Male", engine: "piper" }])
+    .map((v) => `<option value="${escapeHtml(v.name)}">${escapeHtml(v.name)} (${escapeHtml(v.gender)} · ${escapeHtml(v.engine || "sapi")})</option>`)
     .join("");
   voiceSelect.value = state.voiceSettings.voice_name;
 
   $("#recommendedModelsList").innerHTML = sysData.recommended_models.map((m) => `
-    <button type="button" class="chip-btn" data-use-model="${escapeHtml(m.name)}">${escapeHtml(m.name)}</button>
+    <button type="button" class="chip-btn" data-use-model="${escapeHtml(m.name)}">${escapeHtml(m.name)} (${escapeHtml(m.size)})</button>
   `).join("");
   $$("#recommendedModelsList button[data-use-model]").forEach((b) => {
     b.addEventListener("click", () => { $("#settingOllamaModel").value = b.dataset.useModel; });
   });
+
+  const installed = sysData.ollama?.models || [];
+  $("#installedModelsList").innerHTML = sysData.ollama?.connected
+    ? (installed.map((m) => `<span class="tool-pill">${escapeHtml(m.name)} (${m.size_gb} GB)</span>`).join(" ") || "Ollama connected, no models pulled.")
+    : `Offline (${escapeHtml(sysData.ollama?.base_url || "")})`;
+
+  const sys = healthData.system || {};
+  const cnt = healthData.counts || {};
+  $("#systemSpecsBody").innerHTML = `
+    <div class="spec-row"><span>CPU Usage</span><strong>${sys.cpu_percent ?? "--"}%</strong></div>
+    <div class="spec-row"><span>Memory</span><strong>${sys.memory_used_gb ?? "--"} / ${sys.memory_total_gb ?? "--"} GB (${sys.memory_percent ?? "--"}%)</strong></div>
+    <div class="spec-row"><span>Disk Free</span><strong>${sys.disk_free_gb ?? "--"} GB</strong></div>
+    <div class="spec-row"><span>Active Projects</span><strong>${cnt.projects ?? 0}</strong></div>
+    <div class="spec-row"><span>Open Tasks</span><strong>${cnt.open_tasks ?? 0}</strong></div>
+    <div class="spec-row"><span>Personal Sections</span><strong>${state.sections.length}</strong></div>
+    <div class="spec-row"><span>Stored Memories</span><strong>${cnt.memories ?? 0}</strong></div>
+  `;
 }
 
 /* ---------------- Modals & Events ---------------- */
@@ -782,8 +809,42 @@ function bindEvents() {
   $("#settingVoicePitch").addEventListener("input", (e) => { $("#pitchValLabel").textContent = e.target.value; });
   $("#settingVoiceRate").addEventListener("input", (e) => { $("#rateValLabel").textContent = e.target.value; });
 
+  $$("#settingsTabs .pill-filter").forEach((tab) => {
+    tab.addEventListener("click", () => {
+      $$("#settingsTabs .pill-filter").forEach((t) => t.classList.remove("active"));
+      tab.classList.add("active");
+      $$(".settings-pane").forEach((p) => p.classList.remove("active"));
+      $(`#stab-${tab.dataset.stab}`).classList.add("active");
+    });
+  });
+
+  $("#refreshSpecsBtn").addEventListener("click", async () => {
+    await loadSettings();
+    toast("Specifications refreshed");
+  });
+
+  $("#exportDataBtn").addEventListener("click", async () => {
+    const [projects, tasks, sections, settingsData] = await Promise.all([
+      api("/api/projects"),
+      api("/api/tasks"),
+      api("/api/sections"),
+      api("/api/settings"),
+    ]);
+    const blob = new Blob([JSON.stringify({ projects, tasks, sections, settings: settingsData.settings }, null, 2)], { type: "application/json" });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = `sara-agent-backup-${new Date().toISOString().slice(0, 10)}.json`;
+    a.click();
+    URL.revokeObjectURL(url);
+    toast("Backup exported");
+  });
+
   $("#voiceSettingsForm").addEventListener("submit", async (e) => {
     e.preventDefault();
+    state.autoSpeak = $("#settingAutoSpeak").checked;
+    $("#autoSpeakBtn").classList.toggle("active", state.autoSpeak);
+    $("#autoSpeakBtn").textContent = state.autoSpeak ? "🔊 Voice ON" : "🔇 Muted";
     state.voiceSettings = {
       engine: $("#settingVoiceEngine").value,
       voice_name: $("#settingVoiceName").value,
@@ -797,9 +858,10 @@ function bindEvents() {
         voice_name: state.voiceSettings.voice_name,
         voice_pitch: String(state.voiceSettings.pitch),
         voice_rate: String(state.voiceSettings.rate),
+        voice_auto_speak: String(state.autoSpeak),
       }),
     });
-    toast("Character voice settings saved");
+    toast("Voice settings saved");
   });
 
   $("#testVoiceBtn").addEventListener("click", () => {
@@ -819,11 +881,24 @@ function bindEvents() {
       body: JSON.stringify({
         ollama_base_url: $("#settingOllamaUrl").value.trim(),
         ollama_model: $("#settingOllamaModel").value.trim(),
+        ollama_embed_model: $("#settingEmbedModel").value.trim(),
+        ollama_num_ctx: String($("#settingNumCtx").value || 4096),
+        ollama_keep_alive: $("#settingKeepAlive").value.trim() || "30m",
         persona_prompt: $("#settingPersona").value.trim(),
       }),
     });
     toast("Model settings saved");
     refreshHealth();
+    loadSettings();
+  });
+
+  $("#workspaceSettingsForm").addEventListener("submit", async (e) => {
+    e.preventDefault();
+    await api("/api/settings", {
+      method: "POST",
+      body: JSON.stringify({ workspace_root: $("#settingWorkspaceRoot").value.trim() }),
+    });
+    toast("Workspace path saved");
   });
 
   $("#testOllamaBtn").addEventListener("click", async () => {

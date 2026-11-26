@@ -80,6 +80,8 @@ class SettingsUpdate(BaseModel):
     ollama_base_url: str | None = None
     ollama_model: str | None = None
     ollama_embed_model: str | None = None
+    ollama_keep_alive: str | None = None
+    ollama_num_ctx: str | None = None
     persona_prompt: str | None = None
     workspace_root: str | None = None
     voice_enabled: str | None = None
