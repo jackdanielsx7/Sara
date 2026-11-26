@@ -49,12 +49,16 @@ function escapeHtml(text) {
   return div.innerHTML;
 }
 
-function toast(message) {
+function toast(message, kind = "info") {
+  const container = $("#toastContainer");
+  while (container.children.length >= 3) {
+    container.firstElementChild.remove();
+  }
   const el = document.createElement("div");
-  el.className = "toast";
-  el.textContent = message;
-  $("#toastContainer").appendChild(el);
-  setTimeout(() => el.remove(), 3200);
+  el.className = `toast ${kind}`;
+  el.innerHTML = `<span class="toast-dot"></span><span>${escapeHtml(message)}</span>`;
+  container.appendChild(el);
+  setTimeout(() => el.remove(), 2800);
 }
 
 /* ---------------- Voice Engine (Male Middle-Aged Character + STT) ---------------- */
@@ -625,10 +629,27 @@ async function sendChatMessage(text, fromVoice = false) {
 
 async function loadProjectsAndTasks() {
   await loadProjectFilterOptions();
-  const params = new URLSearchParams();
-  if (state.activeProjectId) params.set("project_id", String(state.activeProjectId));
-  if (state.taskStatusFilter) params.set("status", state.taskStatusFilter);
-  state.tasks = await api(`/api/tasks?${params.toString()}`);
+  const baseParams = new URLSearchParams();
+  if (state.activeProjectId) baseParams.set("project_id", String(state.activeProjectId));
+  const allTasks = await api(`/api/tasks?${baseParams.toString()}`);
+
+  const completedCount = allTasks.filter((t) => t.status === "done").length;
+  const issueCount = allTasks.filter((t) => t.status === "blocked").length;
+  const incompleteCount = allTasks.length - completedCount;
+
+  const summaryBar = $("#tasksSummaryBar");
+  if (summaryBar) {
+    summaryBar.innerHTML = `
+      <span class="summary-pill">Total<strong>${allTasks.length}</strong></span>
+      <span class="summary-pill done">Completed<strong>${completedCount}</strong></span>
+      <span class="summary-pill">Incomplete<strong>${incompleteCount}</strong></span>
+      <span class="summary-pill issue">Issues / Blocked<strong>${issueCount}</strong></span>
+    `;
+  }
+
+  state.tasks = state.taskStatusFilter
+    ? allTasks.filter((t) => t.status === state.taskStatusFilter)
+    : allTasks;
 
   $("#projectsGrid").innerHTML = state.projects.map((p) => `
     <div class="project-card">
@@ -664,6 +685,12 @@ async function loadProjectsAndTasks() {
       </div>
       <div style="display:flex;align-items:center;gap:8px;">
         <span class="badge prio-${escapeHtml(t.priority)}">${escapeHtml(t.priority)}</span>
+        <select class="input-select" style="padding:3px 6px;font-size:11.5px;" data-status-sel="${t.id}">
+          <option value="todo" ${t.status === "todo" ? "selected" : ""}>Todo</option>
+          <option value="in_progress" ${t.status === "in_progress" ? "selected" : ""}>In Progress</option>
+          <option value="blocked" ${t.status === "blocked" ? "selected" : ""}>Issue / Blocked</option>
+          <option value="done" ${t.status === "done" ? "selected" : ""}>Completed</option>
+        </select>
         <button class="mini-btn" data-del-task="${t.id}">✕</button>
       </div>
     </div>
@@ -671,10 +698,24 @@ async function loadProjectsAndTasks() {
 
   $$("#tasksList input[data-toggle]").forEach((cb) => {
     cb.addEventListener("change", async () => {
+      const next = cb.checked ? "done" : "todo";
       await api(`/api/tasks/${cb.dataset.toggle}`, {
         method: "PATCH",
-        body: JSON.stringify({ status: cb.checked ? "done" : "todo" }),
+        body: JSON.stringify({ status: next }),
       });
+      toast(next === "done" ? "Task marked completed" : "Task reopened", "success");
+      loadProjectsAndTasks();
+      refreshHealth();
+    });
+  });
+
+  $$("#tasksList select[data-status-sel]").forEach((sel) => {
+    sel.addEventListener("change", async () => {
+      await api(`/api/tasks/${sel.dataset.statusSel}`, {
+        method: "PATCH",
+        body: JSON.stringify({ status: sel.value }),
+      });
+      toast(`Task status: ${sel.value.replace("_", " ")}`, sel.value === "blocked" ? "error" : "success");
       loadProjectsAndTasks();
       refreshHealth();
     });
@@ -683,6 +724,7 @@ async function loadProjectsAndTasks() {
   $$("#tasksList button[data-del-task]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       await api(`/api/tasks/${btn.dataset.delTask}`, { method: "DELETE" });
+      toast("Task deleted");
       loadProjectsAndTasks();
       refreshHealth();
     });
@@ -870,6 +912,7 @@ function setupModals() {
       e.preventDefault();
       await api("/api/projects", { method: "POST", body: JSON.stringify(Object.fromEntries(new FormData(e.target).entries())) });
       closeModal();
+      toast("Project created", "success");
       loadProjectsAndTasks();
     });
   });
@@ -896,6 +939,7 @@ function setupModals() {
       body.remind_at = body.remind_at || null;
       await api("/api/tasks", { method: "POST", body: JSON.stringify(body) });
       closeModal();
+      toast(body.remind_at ? "Task & reminder created" : "Task created", "success");
       loadProjectsAndTasks();
       refreshHealth();
     });
@@ -1107,12 +1151,13 @@ function bindEvents() {
   });
 
   $("#connectGoogleBtn")?.addEventListener("click", async () => {
+    toast("Opening Google sign-in window...");
     try {
       const res = await api("/api/google/connect", { method: "POST" });
-      toast(`Connected: ${res.email || "Google"}`);
+      toast(`Google connected: ${res.email || "Account linked"}`, "success");
       loadGoogleAndReminders();
     } catch (err) {
-      toast(err.message);
+      toast(err.message, "error");
     }
   });
 
