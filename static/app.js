@@ -388,14 +388,17 @@ async function loadConversations() {
 function renderSessionsList() {
   const sidebarList = $("#sidebarSessionsList");
   if (sidebarList) {
-    sidebarList.innerHTML = _cachedConversations.map((c) => `
-      <button class="conv-item ${c.id === state.activeConversationId ? "active" : ""}" data-sidebar-sid="${c.id}">
-        ${escapeHtml(c.title)}
-      </button>
-    `).join("") || `<div class="muted" style="font-size:12px;padding:4px 8px;">No chats yet.</div>`;
-    sidebarList.querySelectorAll("button[data-sidebar-sid]").forEach((btn) => {
-      btn.addEventListener("click", () => openConversation(Number(btn.dataset.sidebarSid)));
-    });
+    const current = _cachedConversations.find((c) => c.id === state.activeConversationId);
+    if (current) {
+      sidebarList.innerHTML = `
+        <button class="conv-item active" data-sidebar-sid="${current.id}" title="${escapeHtml(current.title)}">
+          ${escapeHtml(current.title)}
+        </button>
+      `;
+      sidebarList.querySelector("button[data-sidebar-sid]")?.addEventListener("click", () => switchView("chat"));
+    } else {
+      sidebarList.innerHTML = `<div class="conv-item active" style="cursor:default;">New Session</div>`;
+    }
   }
 
   const list = $("#sessionsManagerList");
