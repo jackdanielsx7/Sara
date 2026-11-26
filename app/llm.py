@@ -1,0 +1,412 @@
+"""Local AI engine supporting Ollama medium models, tool calling, and smart offline fallback."""
+
+from __future__ import annotations
+
+import json
+import re
+import threading
+import time
+from typing import Any
+
+from app.db import Database, utc_now
+from app.net import get_client
+from app.services.briefing import build_daily_briefing, parse_and_store_brain_dump
+from app.services.memory import MemoryService
+from app.tools import OLLAMA_TOOLS_SCHEMA, ToolExecutor
+
+# Ollama's /api/tags walks the models directory (~20ms) and can queue behind an
+# in-flight generation, so health/settings polls reuse a short-lived snapshot.
+_STATUS_TTL_SECONDS = 10.0
+_status_cache: dict[str, tuple[float, dict[str, Any]]] = {}
+_status_lock = threading.Lock()
+
+RECOMMENDED_MEDIUM_MODELS = [
+    {"name": "qwen2.5:7b", "size": "~4.7 GB", "note": "Best all-round 7B model for tool calling & tasks"},
+    {"name": "qwen2.5:14b", "size": "~9.0 GB", "note": "Stronger reasoning & planning for 12-16 GB VRAM"},
+    {"name": "llama3.1:8b", "size": "~4.9 GB", "note": "Fast Meta 8B model with reliable tool use"},
+    {"name": "mistral-nemo:12b", "size": "~7.1 GB", "note": "Balanced 12B model for synthesis & long context"},
+    {"name": "qwen2.5-coder:7b", "size": "~4.7 GB", "note": "Specialized for coding & project workspace review"},
+]
+
+DEFAULT_PERSONA = (
+    "You are J.A.R.V.I.S., a sharp, proactive, local-first personal AI assistant. "
+    "You manage the user's projects, daily tasks, memories, and local workspace. "
+    "Always use tools when the user asks to create, update, list, or search tasks, projects, or memories. "
+    "Be concise, structured, and grounded strictly in observed database or tool results."
+)
+
+
+class OllamaClient:
+    """Thin HTTP client for a local Ollama server."""
+
+    def __init__(
+        self,
+        base_url: str,
+        timeout_seconds: float = 90.0,
+        keep_alive: str = "30m",
+        num_ctx: int = 4096,
+    ) -> None:
+        self.base_url = base_url.rstrip("/")
+        self.timeout_seconds = timeout_seconds
+        self.keep_alive = keep_alive
+        self.num_ctx = num_ctx
+
+    def status(self, use_cache: bool = True) -> dict[str, Any]:
+        if use_cache:
+            now = time.monotonic()
+            with _status_lock:
+                cached = _status_cache.get(self.base_url)
+            if cached is not None and now - cached[0] < _STATUS_TTL_SECONDS:
+                return dict(cached[1])
+            result = self._fetch_status()
+            with _status_lock:
+                _status_cache[self.base_url] = (now, result)
+            return dict(result)
+        return self._fetch_status()
+
+    def _fetch_status(self) -> dict[str, Any]:
+        try:
+            resp = get_client().get(f"{self.base_url}/api/tags", timeout=0.8)
+            if resp.status_code == 200:
+                models = [
+                    {
+                        "name": m.get("name"),
+                        "size_gb": round((m.get("size") or 0) / (1024**3), 2),
+                        "modified_at": m.get("modified_at"),
+                    }
+                    for m in resp.json().get("models", [])
+                ]
+                return {"connected": True, "base_url": self.base_url, "models": models}
+        except Exception as exc:
+            return {"connected": False, "base_url": self.base_url, "models": [], "error": str(exc)}
+        return {"connected": False, "base_url": self.base_url, "models": []}
+
+    def chat(
+        self,
+        model: str,
+        messages: list[dict[str, Any]],
+        tools: list[dict[str, Any]] | None = None,
+    ) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "model": model,
+            "messages": messages,
+            "stream": False,
+            # Keep the model resident so the next turn does not pay a cold load.
+            "keep_alive": self.keep_alive,
+            "options": {"temperature": 0.3, "num_ctx": self.num_ctx},
+        }
+        if tools:
+            payload["tools"] = tools
+        resp = get_client().post(
+            f"{self.base_url}/api/chat", json=payload, timeout=self.timeout_seconds
+        )
+        resp.raise_for_status()
+        return resp.json()
+
+
+class JarvisAgent:
+    """Orchestrates context injection, local LLM tool calling, and fallback command handling."""
+
+    def __init__(self, db: Database, memory_service: MemoryService, tool_executor: ToolExecutor) -> None:
+        self.db = db
+        self.memory_service = memory_service
+        self.tool_executor = tool_executor
+
+    def _build_context(self, user_message: str, project_id: int | None) -> tuple[str, dict[str, Any]]:
+        """Assemble relevant project, task, and semantic memory context for the prompt."""
+        memories = self.memory_service.search(user_message, project_id=project_id, limit=4)
+        project_info = None
+        with self.db.connect() as conn:
+            if project_id is not None:
+                row = conn.execute("SELECT * FROM projects WHERE id = ?", (project_id,)).fetchone()
+                if row:
+                    project_info = dict(row)
+            open_tasks = conn.execute(
+                """
+                SELECT t.id, t.title, t.status, t.priority, t.due_at, p.name AS project_name
+                FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
+                WHERE t.status != 'done'
+                ORDER BY CASE t.priority WHEN 'urgent' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END, t.id DESC
+                LIMIT 10
+                """
+            ).fetchall()
+
+        context_lines = [f"Current UTC time: {utc_now()}"]
+        if project_info:
+            context_lines.append(
+                f"Active Project Focus: #{project_info['id']} {project_info['name']} "
+                f"(status={project_info['status']}, priority={project_info['priority']}, repo={project_info['repo_path'] or 'none'})\n"
+                f"Project Goals: {project_info['goals'] or project_info['description']}"
+            )
+        if open_tasks:
+            task_summary = "\n".join(
+                f"- Task #{t['id']} [{t['priority']}/{t['status']}] ({t['project_name'] or 'Personal'}): {t['title']}"
+                for t in open_tasks
+            )
+            context_lines.append("Open Tasks Snapshot:\n" + task_summary)
+        if memories:
+            mem_summary = "\n".join(
+                f"- [{m['kind']}] {m['content']}" for m in memories
+            )
+            context_lines.append("Retrieved Memories:\n" + mem_summary)
+
+        inspector_payload = {
+            "active_project": project_info["name"] if project_info else None,
+            "tasks_injected": len(open_tasks),
+            "memories_injected": [{"id": m["id"], "kind": m["kind"], "content": m["content"][:120], "score": m.get("score")} for m in memories],
+        }
+        return "\n\n".join(context_lines), inspector_payload
+
+    def handle_chat(
+        self,
+        user_message: str,
+        conversation_id: int | None = None,
+        project_id: int | None = None,
+        model_override: str | None = None,
+    ) -> dict[str, Any]:
+        settings_map = self.db.get_settings_map()
+        ollama_url = settings_map.get("ollama_base_url", "http://localhost:11434")
+        model = (model_override or settings_map.get("ollama_model") or "qwen2.5:7b").strip()
+        persona = settings_map.get("persona_prompt") or DEFAULT_PERSONA
+
+        conv_id = self._ensure_conversation(conversation_id, project_id, user_message)
+        self._save_message(conv_id, "user", user_message)
+
+        context_block, inspector = self._build_context(user_message, project_id)
+        history = self._load_recent_messages(conv_id, limit=10)
+
+        messages: list[dict[str, Any]] = [
+            {"role": "system", "content": f"{persona}\n\n---\n{context_block}"},
+            *history,
+        ]
+
+        keep_alive = settings_map.get("ollama_keep_alive") or "30m"
+        try:
+            num_ctx = int(settings_map.get("ollama_num_ctx") or 4096)
+        except (TypeError, ValueError):
+            num_ctx = 4096
+        client = OllamaClient(ollama_url, keep_alive=keep_alive, num_ctx=num_ctx)
+        tool_events: list[dict[str, Any]] = []
+        reply_text = ""
+        engine_used = f"ollama:{model}"
+
+        try:
+            for _ in range(4):
+                response = client.chat(model=model, messages=messages, tools=OLLAMA_TOOLS_SCHEMA)
+                msg = response.get("message") or {}
+                tool_calls = msg.get("tool_calls") or []
+                if not tool_calls:
+                    reply_text = (msg.get("content") or "").strip()
+                    break
+
+                messages.append(msg)
+                for call in tool_calls:
+                    fn = call.get("function") or {}
+                    t_name = fn.get("name", "")
+                    raw_args = fn.get("arguments") or {}
+                    if isinstance(raw_args, str):
+                        try:
+                            raw_args = json.loads(raw_args)
+                        except json.JSONDecodeError:
+                            raw_args = {}
+                    result = self.tool_executor.invoke(t_name, raw_args, conversation_id=conv_id)
+                    tool_events.append(result)
+                    messages.append({"role": "tool", "content": json.dumps(result)})
+            if not reply_text:
+                reply_text = self._summarize_tool_events(tool_events)
+        except Exception as exc:
+            engine_used = "local-fallback-engine"
+            inspector["ollama_error"] = str(exc)
+            reply_text, fallback_tools = self._offline_assistant(user_message, conv_id, project_id)
+            tool_events.extend(fallback_tools)
+
+        self._save_message(
+            conv_id,
+            "assistant",
+            reply_text,
+            tool_calls=tool_events,
+            context_used=inspector,
+            model_used=engine_used,
+        )
+        return {
+            "conversation_id": conv_id,
+            "reply": reply_text,
+            "model_used": engine_used,
+            "tool_events": tool_events,
+            "context_inspector": inspector,
+        }
+
+    def _offline_assistant(
+        self,
+        user_message: str,
+        conv_id: int,
+        project_id: int | None,
+    ) -> tuple[str, list[dict[str, Any]]]:
+        """Deterministic command & NLP assistant when Ollama is offline or model is not pulled yet."""
+        text = user_message.strip()
+        lower = text.lower()
+        events: list[dict[str, Any]] = []
+
+        if any(k in lower for k in ("briefing", "morning", "today's focus", "today focus", "what should i do")):
+            res = self.tool_executor.invoke("get_daily_briefing", {}, conversation_id=conv_id)
+            events.append(res)
+            b = res["output"]
+            focus_lines = "\n".join(
+                f"- **#{t['id']} {t['title']}** ({t['project_name']}, `{t['priority']}`)"
+                for t in b["top_focus"]
+            ) or "- No open tasks right now."
+            return (
+                f"**Daily Briefing ({b['date']})**\n\n{b['headline']}\n\n**Top Focus:**\n{focus_lines}\n\n"
+                "*(Running in Local Fallback Mode — start Ollama with a medium model like `qwen2.5:7b` for full conversational reasoning.)*",
+                events,
+            )
+
+        if any(k in lower for k in ("system status", "cpu", "ram", "disk", "telemetry")):
+            res = self.tool_executor.invoke("get_system_status", {}, conversation_id=conv_id)
+            events.append(res)
+            s = res["output"]
+            return (
+                f"**System Telemetry:** CPU `{s['cpu_percent']}%` | RAM `{s['memory_used_gb']}/{s['memory_total_gb']} GB ({s['memory_percent']}%)` | Disk Free `{s['disk_free_gb']} GB`.",
+                events,
+            )
+
+        del_match = re.search(r"\bdelete\s+task\s+#?(\d+)", lower)
+        if del_match:
+            tid = int(del_match.group(1))
+            res = self.tool_executor.invoke("delete_task", {"task_id": tid}, conversation_id=conv_id)
+            events.append(res)
+            return res["output"]["message"], events
+
+        done_match = re.search(r"\b(?:complete|finish|done)\s+task\s+#?(\d+)", lower)
+        if done_match:
+            tid = int(done_match.group(1))
+            res = self.tool_executor.invoke("update_task_status", {"task_id": tid, "status": "done"}, conversation_id=conv_id)
+            events.append(res)
+            return f"Marked task **#{tid}** as `done`.", events
+
+        proj_match = re.match(r"^(?:create|new|add)\s+project\s+(.+)$", text, flags=re.IGNORECASE)
+        if proj_match:
+            name = proj_match.group(1).strip().strip('"')
+            res = self.tool_executor.invoke("create_project", {"name": name}, conversation_id=conv_id)
+            events.append(res)
+            return f"Created project **{res['output']['name']}** (`#{res['output']['id']}`).", events
+
+        if lower.startswith(("remember ", "note:", "save memory", "fact:")):
+            clean = re.sub(r"^(remember\s+that|remember|note:|save memory:?|fact:)\s*", "", text, flags=re.IGNORECASE).strip()
+            res = self.tool_executor.invoke("save_memory", {"content": clean, "kind": "fact", "project_id": project_id}, conversation_id=conv_id)
+            events.append(res)
+            return f"Stored in Memory Vault (#{res['output']['id']}): _{clean}_", events
+
+        if any(k in lower for k in ("search memory", "recall", "what do you know about")):
+            q = re.sub(r"^(search memory for|search memory|recall|what do you know about)\s*", "", text, flags=re.IGNORECASE).strip()
+            res = self.tool_executor.invoke("search_memory", {"query": q or text, "project_id": project_id}, conversation_id=conv_id)
+            events.append(res)
+            hits = res["output"]
+            if not hits:
+                return "No matching memories found in the vault yet.", events
+            lines = "\n".join(f"- `[{h['kind']}]` {h['content']}" for h in hits[:4])
+            return f"**Memory Vault Matches:**\n{lines}", events
+
+        if any(k in lower for k in ("list tasks", "show tasks", "my tasks")):
+            res = self.tool_executor.invoke("list_tasks", {"project_id": project_id} if project_id else {}, conversation_id=conv_id)
+            events.append(res)
+            tasks = res["output"]
+            if not tasks:
+                return "No tasks found for that filter.", events
+            lines = "\n".join(f"- **#{t['id']}** [{t['status']}/{t['priority']}] {t['title']}" for t in tasks[:10])
+            return f"**Current Tasks:**\n{lines}", events
+
+        if any(k in lower for k in ("list projects", "show projects", "my projects")):
+            res = self.tool_executor.invoke("list_projects", {}, conversation_id=conv_id)
+            events.append(res)
+            projs = res["output"]
+            lines = "\n".join(f"- **#{p['id']} {p['name']}** ({p['done_tasks'] or 0}/{p['total_tasks']} done)" for p in projs)
+            return f"**Active Projects:**\n{lines}", events
+
+        if lower.startswith(("add task", "create task", "todo:", "remind me to")):
+            dump = parse_and_store_brain_dump(self.db, self.memory_service, text, default_project_id=project_id)
+            created = dump["tasks_created"]
+            if created:
+                t = created[0]
+                return f"Added task **#{t['id']}**: _{t['title']}_ (`{t['priority']}`)", events
+
+        briefing = build_daily_briefing(self.db)
+        return (
+            f"I'm currently in **Local Fallback Mode** (Ollama is not reachable at the configured URL), "
+            f"so I routed your request locally. {briefing['headline']}\n\n"
+            "Try commands like: `show daily briefing`, `add task ...`, `create project ...`, "
+            "`remember ...`, `search memory ...`, `complete task #1`, `delete task #1`, or `system status`.",
+            events,
+        )
+
+    def _ensure_conversation(
+        self,
+        conversation_id: int | None,
+        project_id: int | None,
+        seed_title: str,
+    ) -> int:
+        with self.db.connect() as conn:
+            if conversation_id is not None:
+                row = conn.execute("SELECT id FROM conversations WHERE id = ?", (conversation_id,)).fetchone()
+                if row:
+                    conn.execute("UPDATE conversations SET updated_at = ? WHERE id = ?", (utc_now(), conversation_id))
+                    return int(row["id"])
+            now = utc_now()
+            title = seed_title.strip()[:60] or "Jarvis Session"
+            cur = conn.execute(
+                "INSERT INTO conversations (project_id, title, created_at, updated_at) VALUES (?, ?, ?, ?)",
+                (project_id, title, now, now),
+            )
+            return int(cur.lastrowid)
+
+    def _save_message(
+        self,
+        conversation_id: int,
+        role: str,
+        content: str,
+        tool_calls: list[dict[str, Any]] | None = None,
+        context_used: dict[str, Any] | None = None,
+        model_used: str = "",
+    ) -> None:
+        with self.db.connect() as conn:
+            conn.execute(
+                """
+                INSERT INTO messages (conversation_id, role, content, tool_calls_json, context_used_json, model_used, created_at)
+                VALUES (?, ?, ?, ?, ?, ?, ?)
+                """,
+                (
+                    conversation_id,
+                    role,
+                    content,
+                    json.dumps(tool_calls or []),
+                    json.dumps(context_used or {}),
+                    model_used,
+                    utc_now(),
+                ),
+            )
+
+    def _load_recent_messages(self, conversation_id: int, limit: int = 10) -> list[dict[str, str]]:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                """
+                SELECT role, content FROM messages
+                WHERE conversation_id = ? AND role IN ('user', 'assistant')
+                ORDER BY id DESC LIMIT ?
+                """,
+                (conversation_id, limit),
+            ).fetchall()
+        return [{"role": r["role"], "content": r["content"]} for r in reversed(rows)]
+
+    @staticmethod
+    def _summarize_tool_events(tool_events: list[dict[str, Any]]) -> str:
+        if not tool_events:
+            return "Done."
+        parts = []
+        for ev in tool_events:
+            if ev.get("requires_approval"):
+                parts.append(ev["output"].get("message", "Approval required."))
+            elif ev.get("ok"):
+                parts.append(f"Executed `{ev['tool_name']}` successfully.")
+            else:
+                parts.append(f"Tool `{ev['tool_name']}` failed: {ev['output']}")
+        return "\n".join(parts)

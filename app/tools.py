@@ -1,0 +1,483 @@
+"""Typed Jarvis tool registry with auto-execution and human-in-the-loop approval gates."""
+
+from __future__ import annotations
+
+import json
+import os
+import re
+from pathlib import Path
+from typing import Any
+
+import psutil
+
+from app.config import settings
+from app.db import Database, utc_now
+from app.services.briefing import build_daily_briefing
+from app.services.memory import MemoryService
+
+
+def _slugify(name: str) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-") or "project"
+    return base
+
+
+OLLAMA_TOOLS_SCHEMA: list[dict[str, Any]] = [
+    {
+        "type": "function",
+        "function": {
+            "name": "list_projects",
+            "description": "List active and paused projects with task counts.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_project",
+            "description": "Create a new project to track goals, tasks, and optional local repo path.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "description": {"type": "string"},
+                    "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
+                    "goals": {"type": "string"},
+                    "deadline": {"type": "string"},
+                },
+                "required": ["name"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_tasks",
+            "description": "List tasks filtered optionally by status or project_id.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "status": {"type": "string", "enum": ["todo", "in_progress", "blocked", "done"]},
+                    "project_id": {"type": "integer"},
+                },
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "create_task",
+            "description": "Create a new task under an optional project_id.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "project_id": {"type": "integer"},
+                    "priority": {"type": "string", "enum": ["low", "medium", "high", "urgent"]},
+                    "due_at": {"type": "string"},
+                    "estimated_mins": {"type": "integer"},
+                    "description": {"type": "string"},
+                },
+                "required": ["title"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "update_task_status",
+            "description": "Update an existing task status (todo, in_progress, blocked, done).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "task_id": {"type": "integer"},
+                    "status": {"type": "string", "enum": ["todo", "in_progress", "blocked", "done"]},
+                },
+                "required": ["task_id", "status"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "save_memory",
+            "description": "Store a long-term fact, decision, or note in Jarvis memory.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "content": {"type": "string"},
+                    "kind": {"type": "string", "enum": ["fact", "decision", "note"]},
+                    "project_id": {"type": "integer"},
+                },
+                "required": ["content"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "search_memory",
+            "description": "Search stored Jarvis memories semantically and by keyword.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "project_id": {"type": "integer"},
+                },
+                "required": ["query"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_daily_briefing",
+            "description": "Get today's daily briefing including top focus tasks, overdue items, and habits.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "get_system_status",
+            "description": "Inspect local CPU, memory, and disk telemetry.",
+            "parameters": {"type": "object", "properties": {}, "required": []},
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "scan_project_workspace",
+            "description": "List top files and TODO markers inside a project's repo_path.",
+            "parameters": {
+                "type": "object",
+                "properties": {"project_id": {"type": "integer"}},
+                "required": ["project_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "delete_task",
+            "description": "Delete a task permanently (requires user approval).",
+            "parameters": {
+                "type": "object",
+                "properties": {"task_id": {"type": "integer"}},
+                "required": ["task_id"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "archive_project",
+            "description": "Archive a project (requires user approval).",
+            "parameters": {
+                "type": "object",
+                "properties": {"project_id": {"type": "integer"}},
+                "required": ["project_id"],
+            },
+        },
+    },
+]
+
+CONFIRM_REQUIRED_TOOLS = {"delete_task", "archive_project"}
+
+
+class ToolExecutor:
+    """Executes safe read/write tools immediately and queues sensitive tools for approval."""
+
+    def __init__(self, db: Database, memory_service: MemoryService) -> None:
+        self.db = db
+        self.memory_service = memory_service
+
+    def invoke(
+        self,
+        tool_name: str,
+        arguments: dict[str, Any],
+        conversation_id: int | None = None,
+        bypass_approval: bool = False,
+    ) -> dict[str, Any]:
+        if tool_name in CONFIRM_REQUIRED_TOOLS and not bypass_approval:
+            summary = self._describe_proposal(tool_name, arguments)
+            now = utc_now()
+            with self.db.connect() as conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO action_proposals (conversation_id, tool_name, arguments_json, summary, status, created_at)
+                    VALUES (?, ?, ?, ?, 'pending', ?)
+                    """,
+                    (conversation_id, tool_name, json.dumps(arguments), summary, now),
+                )
+                proposal_id = cur.lastrowid
+            self.db.log_activity("approval.requested", summary, {"proposal_id": proposal_id, "tool": tool_name})
+            return {
+                "tool_name": tool_name,
+                "ok": True,
+                "requires_approval": True,
+                "proposal_id": proposal_id,
+                "output": {
+                    "message": f"Action queued for your approval (#{proposal_id}): {summary}",
+                    "proposal_id": proposal_id,
+                },
+            }
+
+        try:
+            output = self._dispatch(tool_name, arguments)
+            return {
+                "tool_name": tool_name,
+                "ok": True,
+                "requires_approval": False,
+                "output": output,
+            }
+        except Exception as exc:
+            return {
+                "tool_name": tool_name,
+                "ok": False,
+                "requires_approval": False,
+                "output": {"error": str(exc)},
+            }
+
+    def resolve_proposal(self, proposal_id: int, approve: bool) -> dict[str, Any]:
+        with self.db.connect() as conn:
+            row = conn.execute("SELECT * FROM action_proposals WHERE id = ?", (proposal_id,)).fetchone()
+            if not row:
+                raise KeyError(f"Proposal {proposal_id} not found")
+            if row["status"] != "pending":
+                return {
+                    "id": row["id"],
+                    "status": row["status"],
+                    "tool_name": row["tool_name"],
+                    "summary": row["summary"],
+                    "result": json.loads(row["result_json"] or "{}"),
+                }
+
+        now = utc_now()
+        if not approve:
+            with self.db.connect() as conn:
+                conn.execute(
+                    "UPDATE action_proposals SET status = 'rejected', resolved_at = ? WHERE id = ?",
+                    (now, proposal_id),
+                )
+            self.db.log_activity("approval.rejected", f"Rejected proposal #{proposal_id}: {row['summary']}")
+            return {"id": proposal_id, "status": "rejected", "tool_name": row["tool_name"], "summary": row["summary"], "result": {}}
+
+        args = json.loads(row["arguments_json"] or "{}")
+        exec_res = self.invoke(row["tool_name"], args, bypass_approval=True)
+        final_status = "executed" if exec_res["ok"] else "failed"
+        with self.db.connect() as conn:
+            conn.execute(
+                """
+                UPDATE action_proposals
+                SET status = ?, result_json = ?, resolved_at = ?
+                WHERE id = ?
+                """,
+                (final_status, json.dumps(exec_res["output"]), now, proposal_id),
+            )
+        self.db.log_activity(f"approval.{final_status}", f"Approved & {final_status} #{proposal_id}: {row['summary']}")
+        return {
+            "id": proposal_id,
+            "status": final_status,
+            "tool_name": row["tool_name"],
+            "summary": row["summary"],
+            "result": exec_res["output"],
+        }
+
+    def _dispatch(self, tool_name: str, args: dict[str, Any]) -> Any:
+        if tool_name == "list_projects":
+            with self.db.connect() as conn:
+                rows = conn.execute(
+                    """
+                    SELECT p.id, p.name, p.status, p.priority, p.deadline, p.repo_path,
+                           COUNT(t.id) AS total_tasks,
+                           SUM(CASE WHEN t.status = 'done' THEN 1 ELSE 0 END) AS done_tasks
+                    FROM projects p
+                    LEFT JOIN tasks t ON t.project_id = p.id
+                    WHERE p.status != 'archived'
+                    GROUP BY p.id
+                    ORDER BY p.id DESC
+                    """
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+        if tool_name == "create_project":
+            name = str(args["name"]).strip()
+            now = utc_now()
+            slug = _slugify(name)
+            with self.db.connect() as conn:
+                existing = conn.execute("SELECT id FROM projects WHERE slug = ?", (slug,)).fetchone()
+                if existing:
+                    slug = f"{slug}-{int(os.getpid()) % 1000}-{len(name)}"
+                cur = conn.execute(
+                    """
+                    INSERT INTO projects (name, slug, description, status, priority, goals, deadline, created_at, updated_at)
+                    VALUES (?, ?, ?, 'active', ?, ?, ?, ?, ?)
+                    """,
+                    (
+                        name,
+                        slug,
+                        args.get("description", ""),
+                        args.get("priority", "medium"),
+                        args.get("goals", ""),
+                        args.get("deadline"),
+                        now,
+                        now,
+                    ),
+                )
+                pid = cur.lastrowid
+            self.db.log_activity("project.created", f"Created project '{name}'", {"project_id": pid})
+            return {"id": pid, "name": name, "status": "active"}
+
+        if tool_name == "list_tasks":
+            sql = """
+                SELECT t.id, t.title, t.status, t.priority, t.due_at, t.estimated_mins,
+                       t.project_id, p.name AS project_name
+                FROM tasks t LEFT JOIN projects p ON p.id = t.project_id
+                WHERE 1=1
+            """
+            params: list[Any] = []
+            if args.get("status"):
+                sql += " AND t.status = ?"
+                params.append(args["status"])
+            if args.get("project_id") is not None:
+                sql += " AND t.project_id = ?"
+                params.append(int(args["project_id"]))
+            sql += " ORDER BY CASE t.priority WHEN 'urgent' THEN 1 WHEN 'high' THEN 2 WHEN 'medium' THEN 3 ELSE 4 END, t.id DESC LIMIT 30"
+            with self.db.connect() as conn:
+                rows = conn.execute(sql, params).fetchall()
+            return [dict(r) for r in rows]
+
+        if tool_name == "create_task":
+            title = str(args["title"]).strip()
+            now = utc_now()
+            project_id = args.get("project_id")
+            with self.db.connect() as conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO tasks (project_id, title, description, status, priority, due_at, estimated_mins, tags_json, created_at, updated_at)
+                    VALUES (?, ?, ?, 'todo', ?, ?, ?, '[]', ?, ?)
+                    """,
+                    (
+                        int(project_id) if project_id is not None else None,
+                        title,
+                        args.get("description", ""),
+                        args.get("priority", "medium"),
+                        args.get("due_at"),
+                        int(args.get("estimated_mins", 30)),
+                        now,
+                        now,
+                    ),
+                )
+                tid = cur.lastrowid
+            self.db.log_activity("task.created", f"Created task '{title}'", {"task_id": tid})
+            return {"id": tid, "title": title, "status": "todo"}
+
+        if tool_name == "update_task_status":
+            task_id = int(args["task_id"])
+            status = str(args["status"])
+            now = utc_now()
+            completed_at = now if status == "done" else None
+            with self.db.connect() as conn:
+                cur = conn.execute(
+                    "UPDATE tasks SET status = ?, completed_at = ?, updated_at = ? WHERE id = ?",
+                    (status, completed_at, now, task_id),
+                )
+                if cur.rowcount == 0:
+                    raise KeyError(f"Task #{task_id} not found")
+            self.db.log_activity("task.updated", f"Task #{task_id} -> {status}")
+            return {"id": task_id, "status": status}
+
+        if tool_name == "save_memory":
+            return self.memory_service.add_memory(
+                content=str(args["content"]),
+                kind=str(args.get("kind", "note")),
+                project_id=int(args["project_id"]) if args.get("project_id") is not None else None,
+            )
+
+        if tool_name == "search_memory":
+            return self.memory_service.search(
+                query=str(args["query"]),
+                project_id=int(args["project_id"]) if args.get("project_id") is not None else None,
+            )
+
+        if tool_name == "get_daily_briefing":
+            return build_daily_briefing(self.db)
+
+        if tool_name == "get_system_status":
+            mem = psutil.virtual_memory()
+            disk = psutil.disk_usage(str(settings.db_path.anchor or "/"))
+            return {
+                "cpu_percent": psutil.cpu_percent(interval=0.1),
+                "memory_used_gb": round(mem.used / (1024**3), 2),
+                "memory_total_gb": round(mem.total / (1024**3), 2),
+                "memory_percent": mem.percent,
+                "disk_free_gb": round(disk.free / (1024**3), 2),
+                "disk_percent": disk.percent,
+            }
+
+        if tool_name == "scan_project_workspace":
+            pid = int(args["project_id"])
+            with self.db.connect() as conn:
+                proj = conn.execute("SELECT name, repo_path FROM projects WHERE id = ?", (pid,)).fetchone()
+            if not proj:
+                raise KeyError(f"Project #{pid} not found")
+            repo_path = (proj["repo_path"] or "").strip()
+            if not repo_path:
+                return {"project": proj["name"], "error": "No repo_path configured for this project."}
+            root = Path(repo_path).resolve()
+            if not root.exists() or not root.is_dir():
+                return {"project": proj["name"], "error": f"Path does not exist: {root}"}
+            files: list[str] = []
+            todos: list[str] = []
+            skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", "data"}
+            for current_root, dirs, filenames in os.walk(root):
+                dirs[:] = [d for d in dirs if d not in skip_dirs]
+                for fname in filenames:
+                    full = Path(current_root) / fname
+                    rel = str(full.relative_to(root))
+                    files.append(rel)
+                    if full.suffix in {".py", ".ts", ".tsx", ".js", ".md"} and len(todos) < 15:
+                        try:
+                            text = full.read_text(encoding="utf-8", errors="ignore")
+                            for idx, line in enumerate(text.splitlines(), start=1):
+                                if "TODO" in line or "FIXME" in line:
+                                    todos.append(f"{rel}:{idx}: {line.strip()[:120]}")
+                                    if len(todos) >= 15:
+                                        break
+                        except OSError:
+                            pass
+                    if len(files) >= 60:
+                        break
+                if len(files) >= 60:
+                    break
+            return {"project": proj["name"], "root": str(root), "files": files, "todos": todos}
+
+        if tool_name == "delete_task":
+            task_id = int(args["task_id"])
+            with self.db.connect() as conn:
+                cur = conn.execute("DELETE FROM tasks WHERE id = ?", (task_id,))
+                if cur.rowcount == 0:
+                    raise KeyError(f"Task #{task_id} not found")
+            return {"deleted_task_id": task_id}
+
+        if tool_name == "archive_project":
+            pid = int(args["project_id"])
+            with self.db.connect() as conn:
+                cur = conn.execute(
+                    "UPDATE projects SET status = 'archived', updated_at = ? WHERE id = ?",
+                    (utc_now(), pid),
+                )
+                if cur.rowcount == 0:
+                    raise KeyError(f"Project #{pid} not found")
+            return {"archived_project_id": pid}
+
+        raise ValueError(f"Unknown tool: {tool_name}")
+
+    @staticmethod
+    def _describe_proposal(tool_name: str, args: dict[str, Any]) -> str:
+        if tool_name == "delete_task":
+            return f"Permanently delete task #{args.get('task_id')}"
+        if tool_name == "archive_project":
+            return f"Archive project #{args.get('project_id')}"
+        return f"Execute {tool_name} with {args}"

@@ -1,0 +1,187 @@
+"""Comprehensive end-to-end tests for J.A.R.V.I.S. backend, database, tools, and AI orchestration."""
+
+from __future__ import annotations
+
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+from fastapi.testclient import TestClient
+
+from app.main import create_app
+from app.services.memory import fallback_embed
+
+
+class JarvisTestSuite(unittest.TestCase):
+    def setUp(self) -> None:
+        self.tmp_dir = tempfile.TemporaryDirectory()
+        self.db_path = Path(self.tmp_dir.name) / "test_jarvis.db"
+        self.app = create_app(db_path=self.db_path)
+        self.client = TestClient(self.app)
+        self.embed_patcher = patch("app.services.memory.embed_text_sync", side_effect=lambda text, url, model: (fallback_embed(text), "test"))
+        self.embed_patcher.start()
+
+    def tearDown(self) -> None:
+        self.embed_patcher.stop()
+        self.tmp_dir.cleanup()
+
+    def test_health_and_frontend_served(self) -> None:
+        res = self.client.get("/api/health")
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertEqual(data["status"], "ok")
+        self.assertGreaterEqual(data["counts"]["projects"], 1)
+
+        index = self.client.get("/")
+        self.assertEqual(index.status_code, 200)
+        self.assertIn("J.A.R.V.I.S.", index.text)
+
+    def test_project_task_crud_and_workspace_scan(self) -> None:
+        sample_file = Path(self.tmp_dir.name) / "demo.py"
+        sample_file.write_text("# TODO: wire metrics endpoint\nprint('hi')\n", encoding="utf-8")
+
+        proj_res = self.client.post(
+            "/api/projects",
+            json={
+                "name": "Atlas Engine",
+                "description": "Core engine project",
+                "priority": "high",
+                "repo_path": self.tmp_dir.name,
+            },
+        )
+        self.assertEqual(proj_res.status_code, 201)
+        project = proj_res.json()
+
+        task_res = self.client.post(
+            "/api/tasks",
+            json={
+                "project_id": project["id"],
+                "title": "Implement telemetry",
+                "priority": "urgent",
+                "estimated_mins": 45,
+            },
+        )
+        self.assertEqual(task_res.status_code, 201)
+        task = task_res.json()
+        self.assertEqual(task["status"], "todo")
+
+        patch_res = self.client.patch(f"/api/tasks/{task['id']}", json={"status": "done"})
+        self.assertEqual(patch_res.status_code, 200)
+        self.assertIsNotNone(patch_res.json()["completed_at"])
+
+        projects_list = self.client.get("/api/projects").json()
+        atlas = next(p for p in projects_list if p["id"] == project["id"])
+        self.assertEqual(atlas["progress_pct"], 100)
+
+        scan_res = self.client.post(f"/api/projects/{project['id']}/scan")
+        self.assertEqual(scan_res.status_code, 200)
+        scan_data = scan_res.json()
+        self.assertIn("demo.py", scan_data["files"])
+        self.assertTrue(any("TODO: wire metrics endpoint" in t for t in scan_data["todos"]))
+
+    def test_memory_hybrid_search_and_delete(self) -> None:
+        m1 = self.client.post(
+            "/api/memories",
+            json={"kind": "decision", "content": "Use SQLite with FTS5 and numpy vectors for local storage."},
+        )
+        self.assertEqual(m1.status_code, 201)
+        mem_id = m1.json()["id"]
+
+        self.client.post(
+            "/api/memories",
+            json={"kind": "fact", "content": "Morning standup starts at 10 AM."},
+        )
+
+        hits = self.client.get("/api/memories/search", params={"q": "SQLite FTS5 vectors"}).json()
+        self.assertGreaterEqual(len(hits), 1)
+        self.assertEqual(hits[0]["id"], mem_id)
+
+        del_res = self.client.delete(f"/api/memories/{mem_id}")
+        self.assertEqual(del_res.status_code, 200)
+
+    def test_briefing_habits_and_brain_dump(self) -> None:
+        dump_res = self.client.post(
+            "/api/brain-dump",
+            json={"text": "Fix login timeout tomorrow urgent 45 mins; note: keep UI dark themed"},
+        )
+        self.assertEqual(dump_res.status_code, 200)
+        dump = dump_res.json()
+        self.assertEqual(len(dump["tasks_created"]), 1)
+        self.assertEqual(dump["tasks_created"][0]["priority"], "urgent")
+        self.assertEqual(dump["tasks_created"][0]["estimated_mins"], 45)
+        self.assertEqual(len(dump["memories_created"]), 1)
+
+        briefing = self.client.get("/api/briefing").json()
+        self.assertGreaterEqual(briefing["stats"]["open_tasks"], 1)
+        self.assertGreaterEqual(len(briefing["habits"]), 1)
+
+        habit_id = briefing["habits"][0]["id"]
+        chk = self.client.post(f"/api/habits/{habit_id}/checkin").json()
+        self.assertTrue(chk["checked_today"])
+        self.assertEqual(chk["streak"], 1)
+
+    def test_chat_fallback_and_approval_gate(self) -> None:
+        t = self.client.post("/api/tasks", json={"title": "Temporary task to delete"}).json()
+
+        with patch("app.llm.OllamaClient.chat", side_effect=RuntimeError("Ollama offline")):
+            chat_res = self.client.post("/api/chat", json={"message": f"delete task #{t['id']}"})
+        self.assertEqual(chat_res.status_code, 200)
+        payload = chat_res.json()
+        self.assertEqual(payload["model_used"], "local-fallback-engine")
+        self.assertTrue(payload["tool_events"][0]["requires_approval"])
+        proposal_id = payload["tool_events"][0]["proposal_id"]
+
+        pending = self.client.get("/api/approvals", params={"status": "pending"}).json()
+        self.assertTrue(any(p["id"] == proposal_id for p in pending))
+
+        approved = self.client.post(f"/api/approvals/{proposal_id}/approve").json()
+        self.assertEqual(approved["status"], "executed")
+
+        tasks_after = self.client.get("/api/tasks").json()
+        self.assertFalse(any(item["id"] == t["id"] for item in tasks_after))
+
+    def test_mocked_ollama_tool_calling_loop(self) -> None:
+        turns = [
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [
+                        {
+                            "function": {
+                                "name": "create_task",
+                                "arguments": {"title": "Benchmark qwen2.5:7b latency", "priority": "high"},
+                            }
+                        }
+                    ],
+                }
+            },
+            {
+                "message": {
+                    "role": "assistant",
+                    "content": "I created the high-priority benchmark task for you.",
+                }
+            },
+        ]
+
+        with patch("app.llm.OllamaClient.chat", side_effect=turns):
+            res = self.client.post("/api/chat", json={"message": "Create a high priority task to benchmark qwen2.5:7b"})
+
+        self.assertEqual(res.status_code, 200)
+        data = res.json()
+        self.assertIn("ollama:", data["model_used"])
+        self.assertEqual(data["tool_events"][0]["tool_name"], "create_task")
+        self.assertIn("benchmark task", data["reply"].lower())
+
+        tasks = self.client.get("/api/tasks").json()
+        self.assertTrue(any(t["title"] == "Benchmark qwen2.5:7b latency" for t in tasks))
+
+    def test_settings_update(self) -> None:
+        res = self.client.post("/api/settings", json={"ollama_model": "qwen2.5:14b"})
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.json()["settings"]["ollama_model"], "qwen2.5:14b")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -1,0 +1,297 @@
+"""Assistant chat, memory vault, daily briefing, approvals, habits, and system settings routes."""
+
+from __future__ import annotations
+
+import json
+from datetime import datetime, timezone
+from typing import Any
+
+import psutil
+from fastapi import APIRouter, HTTPException, Request
+
+from app.config import settings
+from app.db import utc_now
+from app.llm import OllamaClient, RECOMMENDED_MEDIUM_MODELS
+from app.models import (
+    ApprovalDecision,
+    BrainDumpRequest,
+    ChatRequest,
+    HabitCreate,
+    MemoryCreate,
+    SettingsUpdate,
+)
+from app.services.briefing import build_daily_briefing, parse_and_store_brain_dump
+
+router = APIRouter(prefix="/api", tags=["assistant"])
+
+
+@router.get("/health")
+def health(request: Request) -> dict[str, Any]:
+    db = request.app.state.db
+    settings_map = db.get_settings_map()
+    ollama_url = settings_map.get("ollama_base_url", settings.ollama_base_url)
+    ollama = OllamaClient(ollama_url).status()
+    mem = psutil.virtual_memory()
+    disk = psutil.disk_usage(str(db.db_path.anchor or "/"))
+    with db.connect() as conn:
+        counts = {
+            "projects": conn.execute("SELECT COUNT(*) FROM projects WHERE status != 'archived'").fetchone()[0],
+            "open_tasks": conn.execute("SELECT COUNT(*) FROM tasks WHERE status != 'done'").fetchone()[0],
+            "memories": conn.execute("SELECT COUNT(*) FROM memories").fetchone()[0],
+            "pending_approvals": conn.execute("SELECT COUNT(*) FROM action_proposals WHERE status = 'pending'").fetchone()[0],
+        }
+    return {
+        "status": "ok",
+        "app_name": settings.app_name,
+        "active_model": settings_map.get("ollama_model", settings.ollama_model),
+        "embed_model": settings_map.get("ollama_embed_model", settings.ollama_embed_model),
+        "ollama": ollama,
+        "system": {
+            "cpu_percent": psutil.cpu_percent(interval=None),
+            "memory_percent": mem.percent,
+            "memory_used_gb": round(mem.used / (1024**3), 2),
+            "memory_total_gb": round(mem.total / (1024**3), 2),
+            "disk_free_gb": round(disk.free / (1024**3), 2),
+        },
+        "counts": counts,
+    }
+
+
+@router.post("/chat")
+def chat(payload: ChatRequest, request: Request) -> dict[str, Any]:
+    agent = request.app.state.agent
+    return agent.handle_chat(
+        user_message=payload.message,
+        conversation_id=payload.conversation_id,
+        project_id=payload.project_id,
+        model_override=payload.model,
+    )
+
+
+@router.get("/conversations")
+def list_conversations(request: Request, limit: int = 20) -> list[dict[str, Any]]:
+    db = request.app.state.db
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT c.id, c.project_id, p.name AS project_name, c.title, c.created_at, c.updated_at
+            FROM conversations c
+            LEFT JOIN projects p ON p.id = c.project_id
+            ORDER BY c.updated_at DESC, c.id DESC
+            LIMIT ?
+            """,
+            (limit,),
+        ).fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.get("/conversations/{conversation_id}/messages")
+def get_conversation_messages(conversation_id: int, request: Request) -> list[dict[str, Any]]:
+    db = request.app.state.db
+    with db.connect() as conn:
+        rows = conn.execute(
+            """
+            SELECT id, conversation_id, role, content, tool_calls_json, context_used_json, model_used, created_at
+            FROM messages
+            WHERE conversation_id = ?
+            ORDER BY id ASC
+            """,
+            (conversation_id,),
+        ).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "conversation_id": r["conversation_id"],
+            "role": r["role"],
+            "content": r["content"],
+            "tool_calls": json.loads(r["tool_calls_json"] or "[]"),
+            "context_used": json.loads(r["context_used_json"] or "{}"),
+            "model_used": r["model_used"],
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+
+
+@router.get("/memories")
+def list_memories(request: Request, project_id: int | None = None, limit: int = 40) -> list[dict[str, Any]]:
+    return request.app.state.memory_service.list_recent(project_id=project_id, limit=limit)
+
+
+@router.get("/memories/search")
+def search_memories(request: Request, q: str = "", project_id: int | None = None, limit: int = 8) -> list[dict[str, Any]]:
+    return request.app.state.memory_service.search(query=q, project_id=project_id, limit=limit)
+
+
+@router.post("/memories", status_code=201)
+def create_memory(payload: MemoryCreate, request: Request) -> dict[str, Any]:
+    return request.app.state.memory_service.add_memory(
+        content=payload.content,
+        kind=payload.kind,
+        project_id=payload.project_id,
+        tags=payload.tags,
+    )
+
+
+@router.delete("/memories/{memory_id}")
+def delete_memory(memory_id: int, request: Request) -> dict[str, Any]:
+    if not request.app.state.memory_service.delete_memory(memory_id):
+        raise HTTPException(status_code=404, detail="Memory not found")
+    return {"deleted": True, "id": memory_id}
+
+
+@router.get("/briefing")
+def daily_briefing(request: Request) -> dict[str, Any]:
+    return build_daily_briefing(request.app.state.db)
+
+
+@router.post("/brain-dump")
+def brain_dump(payload: BrainDumpRequest, request: Request) -> dict[str, Any]:
+    return parse_and_store_brain_dump(
+        db=request.app.state.db,
+        memory_service=request.app.state.memory_service,
+        text=payload.text,
+        default_project_id=payload.project_id,
+    )
+
+
+@router.get("/approvals")
+def list_approvals(request: Request, status: str | None = None) -> list[dict[str, Any]]:
+    db = request.app.state.db
+    sql = "SELECT * FROM action_proposals"
+    params: list[Any] = []
+    if status:
+        sql += " WHERE status = ?"
+        params.append(status)
+    sql += " ORDER BY id DESC LIMIT 30"
+    with db.connect() as conn:
+        rows = conn.execute(sql, params).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "conversation_id": r["conversation_id"],
+            "tool_name": r["tool_name"],
+            "arguments": json.loads(r["arguments_json"] or "{}"),
+            "summary": r["summary"],
+            "status": r["status"],
+            "result": json.loads(r["result_json"] or "{}"),
+            "created_at": r["created_at"],
+            "resolved_at": r["resolved_at"],
+        }
+        for r in rows
+    ]
+
+
+@router.post("/approvals/{proposal_id}/approve")
+def approve_proposal(proposal_id: int, request: Request, _: ApprovalDecision | None = None) -> dict[str, Any]:
+    try:
+        return request.app.state.tool_executor.resolve_proposal(proposal_id, approve=True)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/approvals/{proposal_id}/reject")
+def reject_proposal(proposal_id: int, request: Request, _: ApprovalDecision | None = None) -> dict[str, Any]:
+    try:
+        return request.app.state.tool_executor.resolve_proposal(proposal_id, approve=False)
+    except KeyError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.get("/habits")
+def list_habits(request: Request) -> list[dict[str, Any]]:
+    today = datetime.now(timezone.utc).date().isoformat()
+    with request.app.state.db.connect() as conn:
+        rows = conn.execute("SELECT * FROM habits ORDER BY id ASC").fetchall()
+    return [
+        {
+            "id": r["id"],
+            "name": r["name"],
+            "target_cadence": r["target_cadence"],
+            "streak": r["streak"],
+            "checked_today": r["last_checked_date"] == today,
+        }
+        for r in rows
+    ]
+
+
+@router.post("/habits", status_code=201)
+def create_habit(payload: HabitCreate, request: Request) -> dict[str, Any]:
+    db = request.app.state.db
+    with db.connect() as conn:
+        existing = conn.execute("SELECT id FROM habits WHERE name = ?", (payload.name.strip(),)).fetchone()
+        if existing:
+            raise HTTPException(status_code=409, detail="Habit already exists")
+        cur = conn.execute(
+            "INSERT INTO habits (name, target_cadence, streak, created_at) VALUES (?, ?, 0, ?)",
+            (payload.name.strip(), payload.target_cadence, utc_now()),
+        )
+        row = conn.execute("SELECT * FROM habits WHERE id = ?", (cur.lastrowid,)).fetchone()
+    return {
+        "id": row["id"],
+        "name": row["name"],
+        "target_cadence": row["target_cadence"],
+        "streak": row["streak"],
+        "checked_today": False,
+    }
+
+
+@router.post("/habits/{habit_id}/checkin")
+def checkin_habit(habit_id: int, request: Request) -> dict[str, Any]:
+    today = datetime.now(timezone.utc).date().isoformat()
+    db = request.app.state.db
+    with db.connect() as conn:
+        row = conn.execute("SELECT * FROM habits WHERE id = ?", (habit_id,)).fetchone()
+        if not row:
+            raise HTTPException(status_code=404, detail="Habit not found")
+        if row["last_checked_date"] == today:
+            return {
+                "id": row["id"],
+                "name": row["name"],
+                "streak": row["streak"],
+                "checked_today": True,
+            }
+        new_streak = int(row["streak"]) + 1
+        conn.execute(
+            "UPDATE habits SET streak = ?, last_checked_date = ? WHERE id = ?",
+            (new_streak, today, habit_id),
+        )
+    db.log_activity("habit.checkin", f"Checked in '{row['name']}' (streak {new_streak})")
+    return {"id": habit_id, "name": row["name"], "streak": new_streak, "checked_today": True}
+
+
+@router.get("/activity")
+def list_activity(request: Request, limit: int = 20) -> list[dict[str, Any]]:
+    with request.app.state.db.connect() as conn:
+        rows = conn.execute("SELECT * FROM activity_logs ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
+    return [
+        {
+            "id": r["id"],
+            "event_type": r["event_type"],
+            "summary": r["summary"],
+            "metadata": json.loads(r["metadata_json"] or "{}"),
+            "created_at": r["created_at"],
+        }
+        for r in rows
+    ]
+
+
+@router.get("/settings")
+def get_settings(request: Request) -> dict[str, Any]:
+    settings_map = request.app.state.db.get_settings_map()
+    ollama_url = settings_map.get("ollama_base_url", settings.ollama_base_url)
+    return {
+        "settings": settings_map,
+        "recommended_models": RECOMMENDED_MEDIUM_MODELS,
+        "ollama": OllamaClient(ollama_url).status(),
+    }
+
+
+@router.post("/settings")
+def update_settings(payload: SettingsUpdate, request: Request) -> dict[str, Any]:
+    db = request.app.state.db
+    updates = payload.model_dump(exclude_none=True)
+    for k, v in updates.items():
+        db.set_setting(k, str(v).strip())
+    db.log_activity("settings.updated", f"Updated settings: {', '.join(updates.keys())}")
+    return get_settings(request)

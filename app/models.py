@@ -1,0 +1,101 @@
+"""Pydantic request and response schemas for J.A.R.V.I.S."""
+
+from __future__ import annotations
+
+from typing import Any, Literal
+
+from pydantic import BaseModel, Field
+
+
+ProjectStatus = Literal["active", "paused", "completed", "archived"]
+TaskStatus = Literal["todo", "in_progress", "blocked", "done"]
+PriorityLevel = Literal["low", "medium", "high", "urgent"]
+MemoryKind = Literal["fact", "decision", "note", "daily_summary"]
+
+
+class ProjectCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    description: str = ""
+    status: ProjectStatus = "active"
+    priority: PriorityLevel = "medium"
+    repo_path: str = ""
+    goals: str = ""
+    deadline: str | None = None
+    color: str = "#38bdf8"
+
+
+class ProjectUpdate(BaseModel):
+    name: str | None = Field(default=None, min_length=1, max_length=120)
+    description: str | None = None
+    status: ProjectStatus | None = None
+    priority: PriorityLevel | None = None
+    repo_path: str | None = None
+    goals: str | None = None
+    deadline: str | None = None
+    color: str | None = None
+
+
+class TaskCreate(BaseModel):
+    project_id: int | None = None
+    title: str = Field(..., min_length=1, max_length=240)
+    description: str = ""
+    status: TaskStatus = "todo"
+    priority: PriorityLevel = "medium"
+    due_at: str | None = None
+    estimated_mins: int = Field(default=30, ge=1, le=2400)
+    tags: list[str] = Field(default_factory=list)
+
+
+class TaskUpdate(BaseModel):
+    project_id: int | None = None
+    title: str | None = Field(default=None, min_length=1, max_length=240)
+    description: str | None = None
+    status: TaskStatus | None = None
+    priority: PriorityLevel | None = None
+    due_at: str | None = None
+    estimated_mins: int | None = Field(default=None, ge=1, le=2400)
+    tags: list[str] | None = None
+
+
+class MemoryCreate(BaseModel):
+    project_id: int | None = None
+    kind: MemoryKind = "note"
+    content: str = Field(..., min_length=1, max_length=8000)
+    tags: list[str] = Field(default_factory=list)
+
+
+class ChatRequest(BaseModel):
+    message: str = Field(..., min_length=1, max_length=8000)
+    conversation_id: int | None = None
+    project_id: int | None = None
+    model: str | None = None
+
+
+class BrainDumpRequest(BaseModel):
+    text: str = Field(..., min_length=1, max_length=8000)
+    project_id: int | None = None
+
+
+class SettingsUpdate(BaseModel):
+    ollama_base_url: str | None = None
+    ollama_model: str | None = None
+    ollama_embed_model: str | None = None
+    persona_prompt: str | None = None
+    workspace_root: str | None = None
+
+
+class HabitCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    target_cadence: str = "daily"
+
+
+class ApprovalDecision(BaseModel):
+    note: str = ""
+
+
+class ToolResult(BaseModel):
+    tool_name: str
+    ok: bool
+    requires_approval: bool = False
+    proposal_id: int | None = None
+    output: Any = None
