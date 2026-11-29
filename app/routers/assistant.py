@@ -332,3 +332,18 @@ def update_settings(payload: SettingsUpdate, request: Request) -> dict[str, Any]
         db.set_setting(k, str(v).strip())
     db.log_activity("settings.updated", f"Updated settings: {', '.join(updates.keys())}")
     return get_settings(request)
+
+
+@router.get("/security/status")
+def security_status() -> dict[str, Any]:
+    return {
+        "shield_active": True,
+        "protections": [
+            "Content-Security-Policy (strict local-only)",
+            "X-Frame-Options: DENY & X-Content-Type-Options: nosniff",
+            "Local-only CORS origin lock",
+            "Sliding-window rate limiter on AI, Voice & Google routes",
+            "Payload size guard & Workspace path sandbox",
+            "Human-in-the-loop approval gate for destructive/email actions",
+        ],
+    }

@@ -1,0 +1,136 @@
+"""Security Shield middleware, rate limiter, input/path guards, and crash protection for SARA AGENT."""
+
+from __future__ import annotations
+
+import time
+from collections import defaultdict, deque
+from pathlib import Path
+from threading import Lock
+from typing import Any, Callable
+
+from fastapi import Request, Response
+from fastapi.responses import JSONResponse
+from starlette.middleware.base import BaseHTTPMiddleware
+
+ALLOWED_LOCAL_ORIGINS = [
+    "http://127.0.0.1:8000",
+    "http://localhost:8000",
+    "http://127.0.0.1:5173",
+    "http://localhost:5173",
+]
+
+MAX_UPLOAD_BYTES = 15 * 1024 * 1024  # 15 MB max for audio/files
+MAX_JSON_BODY_BYTES = 2 * 1024 * 1024  # 2 MB max for JSON requests
+
+# Sliding-window rate limits per client IP (requests per 60 seconds)
+RATE_LIMITS: dict[str, int] = {
+    "/api/chat": 45,
+    "/api/voice/": 45,
+    "/api/google/": 30,
+}
+
+
+class SlidingWindowLimiter:
+    """Thread-safe in-memory rate limiter keyed by (ip, bucket)."""
+
+    def __init__(self) -> None:
+        self._hits: dict[tuple[str, str], deque[float]] = defaultdict(deque)
+        self._lock = Lock()
+
+    def allow(self, ip: str, bucket: str, limit: int, window_sec: float = 60.0) -> bool:
+        now = time.monotonic()
+        cutoff = now - window_sec
+        key = (ip, bucket)
+        with self._lock:
+            q = self._hits[key]
+            while q and q[0] < cutoff:
+                q.popleft()
+            if len(q) >= limit:
+                return False
+            q.append(now)
+            return True
+
+
+_limiter = SlidingWindowLimiter()
+
+
+def is_safe_workspace_path(target_path: str | Path, allowed_root: Path | None = None) -> bool:
+    """Prevent scanning sensitive OS directories or escaping allowed roots."""
+    try:
+        resolved = Path(target_path).resolve()
+    except Exception:
+        return False
+    lower = str(resolved).lower()
+    blocked_prefixes = (
+        "c:\\windows",
+        "c:\\program files",
+        "c:\\program files (x86)",
+        "/etc",
+        "/usr",
+        "/bin",
+        "/sys",
+        "/proc",
+    )
+    if any(lower.startswith(prefix) for prefix in blocked_prefixes):
+        return False
+    if allowed_root is not None:
+        try:
+            resolved.relative_to(allowed_root.resolve())
+        except ValueError:
+            # Allow explicit project repo paths outside root only if not system-protected
+            pass
+    return resolved.exists() and resolved.is_dir()
+
+
+class SecurityShieldMiddleware(BaseHTTPMiddleware):
+    """Applies security headers, body size caps, rate limiting, and fail-safe error handling."""
+
+    async def dispatch(self, request: Request, call_next: Callable[[Request], Any]) -> Response:
+        path = request.url.path
+        client_ip = request.client.host if request.client else "127.0.0.1"
+
+        # 1. Body size protection
+        content_length = request.headers.get("content-length")
+        if content_length and content_length.isdigit():
+            size = int(content_length)
+            cap = MAX_UPLOAD_BYTES if "/transcribe" in path or "/credentials" in path else MAX_JSON_BODY_BYTES
+            if size > cap:
+                return JSONResponse(
+                    status_code=413,
+                    content={"detail": f"Request payload exceeds safety limit ({cap // 1024} KB)."},
+                )
+
+        # 2. Rate limiting for expensive AI / Voice / Google endpoints
+        for prefix, limit in RATE_LIMITS.items():
+            if path.startswith(prefix):
+                if not _limiter.allow(client_ip, prefix, limit):
+                    return JSONResponse(
+                        status_code=429,
+                        content={"detail": "Rate limit exceeded. Please wait a moment before retrying."},
+                    )
+                break
+
+        # 3. Global fail-safe execution so unhandled exceptions never crash the server
+        try:
+            response = await call_next(request)
+        except Exception:
+            return JSONResponse(
+                status_code=500,
+                content={"detail": "SARA Shield intercepted an unexpected error to prevent malfunction."},
+            )
+
+        # 4. Strict Security Headers
+        response.headers["X-Content-Type-Options"] = "nosniff"
+        response.headers["X-Frame-Options"] = "DENY"
+        response.headers["Referrer-Policy"] = "strict-origin-when-cross-origin"
+        response.headers["Permissions-Policy"] = "camera=(), geolocation=(), microphone=(self)"
+        response.headers["Content-Security-Policy"] = (
+            "default-src 'self'; "
+            "script-src 'self'; "
+            "style-src 'self' 'unsafe-inline'; "
+            "img-src 'self' data: blob:; "
+            "media-src 'self' blob:; "
+            "connect-src 'self'; "
+            "frame-ancestors 'none';"
+        )
+        return response

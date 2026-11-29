@@ -18,6 +18,7 @@ from app.db import Database
 from app.llm import DEFAULT_PERSONA, JarvisAgent, OllamaClient
 from app.net import close_client
 from app.routers import assistant, google, projects, sections
+from app.security import ALLOWED_LOCAL_ORIGINS, SecurityShieldMiddleware
 from app.services.memory import MemoryService
 from app.tools import ToolExecutor
 
@@ -94,11 +95,12 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     )
     application.add_middleware(
         CORSMiddleware,
-        allow_origins=["*"],
+        allow_origins=ALLOWED_LOCAL_ORIGINS,
         allow_credentials=True,
-        allow_methods=["*"],
-        allow_headers=["*"],
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Authorization"],
     )
+    application.add_middleware(SecurityShieldMiddleware)
     # Compress the SPA bundle + JSON payloads (no-op for tiny responses).
     application.add_middleware(GZipMiddleware, minimum_size=800)
 

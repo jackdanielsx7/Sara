@@ -265,6 +265,20 @@ class JarvisTestSuite(unittest.TestCase):
         self.assertEqual(chat_res.status_code, 200)
         self.assertIn("Reminder set", chat_res.json()["reply"])
 
+    def test_security_shield_headers_and_guards(self) -> None:
+        res = self.client.get("/api/health")
+        self.assertEqual(res.status_code, 200)
+        self.assertEqual(res.headers.get("x-content-type-options"), "nosniff")
+        self.assertEqual(res.headers.get("x-frame-options"), "DENY")
+        self.assertIn("default-src 'self'", res.headers.get("content-security-policy", ""))
+
+        sec = self.client.get("/api/security/status")
+        self.assertEqual(sec.status_code, 200)
+        self.assertTrue(sec.json()["shield_active"])
+
+        from app.security import is_safe_workspace_path
+        self.assertFalse(is_safe_workspace_path("C:\\Windows"))
+
 
 if __name__ == "__main__":
     unittest.main()

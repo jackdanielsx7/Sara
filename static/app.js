@@ -1281,6 +1281,13 @@ async function checkDueReminders() {
 }
 
 async function init() {
+  window.addEventListener("unhandledrejection", (ev) => {
+    toast(ev.reason?.message || "Unexpected error intercepted safely", "error");
+  });
+  window.addEventListener("error", (ev) => {
+    if (ev.message) toast(`UI Shield: ${ev.message}`, "error");
+  });
+
   bindEvents();
   setupModals();
   setupSelectionReadPopup();

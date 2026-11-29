@@ -12,6 +12,7 @@ import psutil
 
 from app.config import settings
 from app.db import Database, utc_now
+from app.security import is_safe_workspace_path
 from app.services.briefing import build_daily_briefing
 from app.services.google_workspace import list_recent_emails, send_gmail
 from app.services.memory import MemoryService
@@ -512,8 +513,8 @@ class ToolExecutor:
             if not repo_path:
                 return {"project": proj["name"], "error": "No repo_path configured for this project."}
             root = Path(repo_path).resolve()
-            if not root.exists() or not root.is_dir():
-                return {"project": proj["name"], "error": f"Path does not exist: {root}"}
+            if not is_safe_workspace_path(root):
+                return {"project": proj["name"], "error": f"Blocked or invalid workspace path: {root}"}
             files: list[str] = []
             todos: list[str] = []
             skip_dirs = {".git", "node_modules", "__pycache__", ".venv", "venv", "data"}
