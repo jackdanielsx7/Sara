@@ -24,7 +24,12 @@ wheels/
 # Virtual environments
 venv/
 .venv/
+.venv-train/
 ENV/
+
+# Training outputs & weights
+training/outputs/
+*.gguf
 
 # Local databases & logs
 data/*.db
