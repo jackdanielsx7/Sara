@@ -11,8 +11,9 @@ if (-not (Test-Path $VenvDir)) {
 }
 
 $VenvPy = "$VenvDir\Scripts\python.exe"
-Write-Host "Upgrading pip and installing PyTorch CUDA + Unsloth QLoRA stack..." -ForegroundColor Cyan
+Write-Host "Upgrading pip and installing CUDA PyTorch + Unsloth QLoRA stack..." -ForegroundColor Cyan
 & $VenvPy -m pip install --upgrade pip
+& $VenvPy -m pip install --force-reinstall --index-url https://download.pytorch.org/whl/cu124 torch torchvision torchaudio
 & $VenvPy -m pip install -r "D:\Jarvis\training\requirements-train.txt"
 
 Write-Host "`nTraining environment ready! Next steps:" -ForegroundColor Green
