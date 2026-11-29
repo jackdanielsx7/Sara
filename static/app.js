@@ -65,7 +65,7 @@ function toast(message, kind = "info") {
 
 const holoWaveState = {
   mode: "idle",
-  intensity: "pulse",
+  intensity: "calm",
   demoTimer: null,
 };
 
@@ -78,8 +78,10 @@ function setVoiceHudState(mode, title, sub) {
       orb.classList.add(mode);
     }
   }
-  if (title) $("#voiceStateTitle").textContent = title;
-  if (sub) $("#voiceStateSub").textContent = sub;
+  const titleEl = $("#voiceStateTitle");
+  const subEl = $("#voiceStateSub");
+  if (title && titleEl) titleEl.textContent = title;
+  if (sub && subEl) subEl.textContent = sub;
 }
 
 function startHoloWaveEngine() {
@@ -1051,7 +1053,7 @@ function bindEvents() {
 
   const startFreshChat = () => {
     state.activeConversationId = null;
-    $("#chatMessages").innerHTML = `<div class="welcome-card"><h2>New Session Ready</h2><p>Speak or type your next command.</p></div>`;
+    $("#chatMessages").innerHTML = "";
     loadConversations();
     switchView("chat");
   };

@@ -323,7 +323,7 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 /* Views */
 .view { display: none; flex: 1; overflow-y: auto; padding: 22px 26px; }
 .view.active { display: flex; flex-direction: column; gap: 18px; }
-#view-chat.active { padding: 0; overflow: hidden; }
+#view-chat.active { position: relative; padding: 0; overflow: hidden; }
 
 .view-header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .view-header h2 { margin: 0 0 4px; font-size: 20px; }
@@ -333,13 +333,13 @@ input:focus, textarea:focus, select:focus { border-color: var(--accent); }
 /* 3D Holographic Voice Command Center */
 .chat-container {
   position: relative;
+  z-index: 1;
   display: flex;
   flex-direction: column;
   height: 100%;
-  max-width: 1040px;
+  max-width: 980px;
   width: 100%;
   margin: 0 auto;
-  overflow: hidden;
 }
 
 .holo-wave-bg {

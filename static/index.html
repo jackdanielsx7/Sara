@@ -92,53 +92,12 @@
 
       <!-- VIEW 1: 3D Holographic Voice Command Center -->
       <section id="view-chat" class="view active">
+        <canvas id="holoWaveCanvas" class="holo-wave-bg"></canvas>
         <div class="chat-container">
-          <canvas id="holoWaveCanvas" class="holo-wave-bg"></canvas>
-
-          <!-- 3D Holographic Voice Stage -->
-          <div class="holo-stage" id="voiceHudStrip">
-
-            <div class="holo-orb-wrap">
-              <div class="voice-orb" id="voiceOrb">
-                <span class="holo-ring holo-ring-1"></span>
-                <span class="holo-ring holo-ring-2"></span>
-                <span class="holo-ring holo-ring-3"></span>
-                <div class="voice-orb-inner"></div>
-              </div>
-            </div>
-
-            <div class="voice-hud-info">
-              <div class="voice-hud-title" id="voiceStateTitle">SARA AGENT Voice Ready</div>
-              <div class="voice-hud-sub" id="voiceStateSub">
-                3D Holographic Command Center · Select any message to read aloud, or click <strong>Speak</strong>.
-              </div>
-            </div>
-
-            <div class="holo-demo-controls">
-              <select id="holoModeSelect" class="input-select holo-select" title="Hologram Wave Intensity">
-                <option value="calm">Holo: Calm</option>
-                <option value="pulse" selected>Holo: Pulse</option>
-                <option value="hyper">Holo: Hyper</option>
-              </select>
-              <button type="button" id="demoWaveBtn" class="mini-btn" title="Preview 3D Wavy Hologram">✦ Demo Wave</button>
-            </div>
-          </div>
-
           <!-- Inline Approvals Banner (shown only when needed) -->
           <div id="inlineApprovalsBar" class="inline-approvals hidden"></div>
 
-          <div class="chat-messages" id="chatMessages">
-            <div class="welcome-card">
-              <h2>Good day, sir. Holographic Command Center online.</h2>
-              <p>Speak or type commands to manage projects, set Google reminders, or run tasks.</p>
-              <div class="chip-row">
-                <button class="chip-btn" data-prompt="List my open tasks">Open Tasks</button>
-                <button class="chip-btn" data-prompt="List my projects">Active Projects</button>
-                <button class="chip-btn" data-prompt="Remind me to review tasks in 30 mins">Set Reminder</button>
-                <button class="chip-btn" data-prompt="Check my emails">Check Gmail</button>
-              </div>
-            </div>
-          </div>
+          <div class="chat-messages" id="chatMessages"></div>
 
           <form id="chatForm" class="chat-input-bar holo-dock">
             <textarea
@@ -288,6 +247,14 @@
             <label class="checkbox-row">
               <input id="settingAutoSpeak" type="checkbox" />
               <span>Automatically read SARA AGENT replies aloud</span>
+            </label>
+            <label>
+              <span>Holographic Wave Intensity</span>
+              <select id="holoModeSelect" class="input-select">
+                <option value="calm" selected>Holo: Calm (Default)</option>
+                <option value="pulse">Holo: Pulse</option>
+                <option value="hyper">Holo: Hyper</option>
+              </select>
             </label>
             <div class="form-actions">
               <button type="submit" class="btn-primary">Save Voice Settings</button>
