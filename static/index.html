@@ -90,22 +90,36 @@
         </div>
       </header>
 
-      <!-- VIEW 1: Clean Voice-First Command Center -->
+      <!-- VIEW 1: 3D Holographic Voice Command Center -->
       <section id="view-chat" class="view active">
         <div class="chat-container">
-          <!-- Voice HUD Status Strip -->
-          <div class="voice-hud-strip" id="voiceHudStrip">
-            <div class="voice-orb" id="voiceOrb">
-              <div class="voice-orb-inner"></div>
+          <!-- 3D Holographic Voice Stage -->
+          <div class="holo-stage" id="voiceHudStrip">
+            <canvas id="holoWaveCanvas" class="holo-wave-canvas"></canvas>
+
+            <div class="holo-orb-wrap">
+              <div class="voice-orb" id="voiceOrb">
+                <span class="holo-ring holo-ring-1"></span>
+                <span class="holo-ring holo-ring-2"></span>
+                <span class="holo-ring holo-ring-3"></span>
+                <div class="voice-orb-inner"></div>
+              </div>
             </div>
+
             <div class="voice-hud-info">
               <div class="voice-hud-title" id="voiceStateTitle">SARA AGENT Voice Ready</div>
               <div class="voice-hud-sub" id="voiceStateSub">
-                Male, Middle-Aged Character Voice · Click <strong>Speak</strong> or enable <strong>Hands-Free</strong> to run tasks by voice.
+                3D Holographic Command Center · Select any message to read aloud, or click <strong>Speak</strong>.
               </div>
             </div>
-            <div class="voice-bars" id="voiceBars">
-              <span></span><span></span><span></span><span></span><span></span>
+
+            <div class="holo-demo-controls">
+              <select id="holoModeSelect" class="input-select holo-select" title="Hologram Wave Intensity">
+                <option value="calm">Holo: Calm</option>
+                <option value="pulse" selected>Holo: Pulse</option>
+                <option value="hyper">Holo: Hyper</option>
+              </select>
+              <button type="button" id="demoWaveBtn" class="mini-btn" title="Preview 3D Wavy Hologram">✦ Demo Wave</button>
             </div>
           </div>
 
@@ -114,22 +128,22 @@
 
           <div class="chat-messages" id="chatMessages">
             <div class="welcome-card">
-              <h2>Good day, sir. How may I assist you?</h2>
-              <p>Speak or type commands to manage projects, complete tasks, or organize your personal sections.</p>
+              <h2>Good day, sir. Holographic Command Center online.</h2>
+              <p>Speak or type commands to manage projects, set Google reminders, or run tasks.</p>
               <div class="chip-row">
                 <button class="chip-btn" data-prompt="List my open tasks">Open Tasks</button>
                 <button class="chip-btn" data-prompt="List my projects">Active Projects</button>
-                <button class="chip-btn" data-prompt="Create section Daily Routine">New Personal Section</button>
-                <button class="chip-btn" data-prompt="Show system status">System Status</button>
+                <button class="chip-btn" data-prompt="Remind me to review tasks in 30 mins">Set Reminder</button>
+                <button class="chip-btn" data-prompt="Check my emails">Check Gmail</button>
               </div>
             </div>
           </div>
 
-          <form id="chatForm" class="chat-input-bar">
+          <form id="chatForm" class="chat-input-bar holo-dock">
             <textarea
               id="chatInput"
               rows="2"
-              placeholder="Type or use voice (Ctrl+M)... e.g., 'Add task Finish UI review high priority'"
+              placeholder="Command SARA AGENT (Enter to send, Ctrl+M for voice)..."
             ></textarea>
             <button type="submit" id="sendChatBtn" class="btn-primary">Send</button>
           </form>

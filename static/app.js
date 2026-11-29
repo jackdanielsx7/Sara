@@ -63,20 +63,92 @@ function toast(message, kind = "info") {
 
 /* ---------------- Voice Engine (Male Middle-Aged Character + STT) ---------------- */
 
+const holoWaveState = {
+  mode: "idle",
+  intensity: "pulse",
+  demoTimer: null,
+};
+
 function setVoiceHudState(mode, title, sub) {
+  holoWaveState.mode = mode || "idle";
   const orb = $("#voiceOrb");
-  const bars = $("#voiceBars");
-  orb.classList.remove("listening", "speaking");
-  bars.classList.remove("active");
-  if (mode === "listening") {
-    orb.classList.add("listening");
-    bars.classList.add("active");
-  } else if (mode === "speaking") {
-    orb.classList.add("speaking");
-    bars.classList.add("active");
+  if (orb) {
+    orb.classList.remove("listening", "thinking", "speaking");
+    if (mode === "listening" || mode === "thinking" || mode === "speaking") {
+      orb.classList.add(mode);
+    }
   }
   if (title) $("#voiceStateTitle").textContent = title;
   if (sub) $("#voiceStateSub").textContent = sub;
+}
+
+function startHoloWaveEngine() {
+  const canvas = $("#holoWaveCanvas");
+  if (!canvas) return;
+  const ctx = canvas.getContext("2d");
+  let phase = 0;
+
+  const resize = () => {
+    const rect = canvas.parentElement.getBoundingClientRect();
+    canvas.width = Math.max(300, Math.floor(rect.width));
+    canvas.height = Math.max(72, Math.floor(rect.height));
+  };
+  resize();
+  window.addEventListener("resize", resize);
+
+  const render = () => {
+    const w = canvas.width;
+    const h = canvas.height;
+    ctx.clearRect(0, 0, w, h);
+
+    const mult = holoWaveState.intensity === "hyper" ? 1.55 : (holoWaveState.intensity === "calm" ? 0.65 : 1.0);
+    const activeBoost = holoWaveState.mode === "listening"
+      ? 2.2
+      : (holoWaveState.mode === "speaking" ? 1.85 : (holoWaveState.mode === "thinking" ? 1.35 : 0.7));
+    const ampBase = 11 * mult * activeBoost;
+    const speed = (holoWaveState.mode === "idle" ? 0.032 : 0.075) * mult;
+    phase += speed;
+
+    const palette = holoWaveState.mode === "listening"
+      ? ["rgba(244,63,94,0.42)", "rgba(251,113,133,0.28)", "rgba(56,189,248,0.22)"]
+      : holoWaveState.mode === "speaking"
+        ? ["rgba(16,185,129,0.45)", "rgba(56,189,248,0.34)", "rgba(129,140,248,0.24)"]
+        : holoWaveState.mode === "thinking"
+          ? ["rgba(245,158,11,0.42)", "rgba(56,189,248,0.3)", "rgba(129,140,248,0.2)"]
+          : ["rgba(56,189,248,0.34)", "rgba(129,140,248,0.22)", "rgba(52,211,153,0.16)"];
+
+    palette.forEach((stroke, idx) => {
+      ctx.beginPath();
+      ctx.strokeStyle = stroke;
+      ctx.lineWidth = idx === 0 ? 2.2 : 1.4;
+      const freq = 0.012 + idx * 0.005;
+      const offset = phase * (1 + idx * 0.35);
+      for (let x = 0; x <= w; x += 6) {
+        const env = Math.sin((x / w) * Math.PI);
+        const y = h / 2 + Math.sin(x * freq + offset) * ampBase * (1 - idx * 0.2) * env;
+        if (x === 0) ctx.moveTo(x, y);
+        else ctx.lineTo(x, y);
+      }
+      ctx.stroke();
+    });
+
+    requestAnimationFrame(render);
+  };
+  requestAnimationFrame(render);
+
+  $("#holoModeSelect")?.addEventListener("change", (e) => {
+    holoWaveState.intensity = e.target.value;
+    toast(`Hologram mode: ${e.target.value}`);
+  });
+
+  $("#demoWaveBtn")?.addEventListener("click", () => {
+    clearTimeout(holoWaveState.demoTimer);
+    setVoiceHudState("speaking", "3D Holographic Wave Demo", "Previewing live wavy voice resonance...");
+    toast("Holographic 3D wave demo active");
+    holoWaveState.demoTimer = setTimeout(() => {
+      setVoiceHudState("idle", "SARA AGENT Voice Ready", "3D Holographic Command Center · Select any message to read aloud, or click Speak.");
+    }, 4500);
+  });
 }
 
 function stopSpeaking() {
@@ -1292,6 +1364,7 @@ async function init() {
   setupModals();
   setupSelectionReadPopup();
   startIstClock();
+  startHoloWaveEngine();
   await Promise.all([
     refreshHealth(),
     loadProjectFilterOptions(),
