@@ -90,8 +90,8 @@ function startHoloWaveEngine() {
 
   const resize = () => {
     const rect = canvas.parentElement.getBoundingClientRect();
-    canvas.width = Math.max(300, Math.floor(rect.width));
-    canvas.height = Math.max(72, Math.floor(rect.height));
+    canvas.width = Math.max(400, Math.floor(rect.width));
+    canvas.height = Math.max(300, Math.floor(rect.height));
   };
   resize();
   window.addEventListener("resize", resize);
@@ -101,31 +101,40 @@ function startHoloWaveEngine() {
     const h = canvas.height;
     ctx.clearRect(0, 0, w, h);
 
+    // Subtle holographic radial aura across full chat area
+    const aura = ctx.createRadialGradient(w * 0.5, h * 0.45, 20, w * 0.5, h * 0.45, Math.max(w, h) * 0.6);
+    aura.addColorStop(0, "rgba(56, 189, 248, 0.09)");
+    aura.addColorStop(0.5, "rgba(129, 140, 248, 0.04)");
+    aura.addColorStop(1, "rgba(5, 8, 17, 0)");
+    ctx.fillStyle = aura;
+    ctx.fillRect(0, 0, w, h);
+
     const mult = holoWaveState.intensity === "hyper" ? 1.55 : (holoWaveState.intensity === "calm" ? 0.65 : 1.0);
     const activeBoost = holoWaveState.mode === "listening"
       ? 2.2
-      : (holoWaveState.mode === "speaking" ? 1.85 : (holoWaveState.mode === "thinking" ? 1.35 : 0.7));
-    const ampBase = 11 * mult * activeBoost;
-    const speed = (holoWaveState.mode === "idle" ? 0.032 : 0.075) * mult;
+      : (holoWaveState.mode === "speaking" ? 1.85 : (holoWaveState.mode === "thinking" ? 1.35 : 0.75));
+    const ampBase = 24 * mult * activeBoost;
+    const speed = (holoWaveState.mode === "idle" ? 0.025 : 0.068) * mult;
     phase += speed;
 
     const palette = holoWaveState.mode === "listening"
-      ? ["rgba(244,63,94,0.42)", "rgba(251,113,133,0.28)", "rgba(56,189,248,0.22)"]
+      ? ["rgba(244,63,94,0.34)", "rgba(251,113,133,0.22)", "rgba(56,189,248,0.18)", "rgba(244,63,94,0.12)", "rgba(129,140,248,0.10)"]
       : holoWaveState.mode === "speaking"
-        ? ["rgba(16,185,129,0.45)", "rgba(56,189,248,0.34)", "rgba(129,140,248,0.24)"]
+        ? ["rgba(16,185,129,0.36)", "rgba(56,189,248,0.26)", "rgba(129,140,248,0.18)", "rgba(52,211,153,0.12)", "rgba(56,189,248,0.09)"]
         : holoWaveState.mode === "thinking"
-          ? ["rgba(245,158,11,0.42)", "rgba(56,189,248,0.3)", "rgba(129,140,248,0.2)"]
-          : ["rgba(56,189,248,0.34)", "rgba(129,140,248,0.22)", "rgba(52,211,153,0.16)"];
+          ? ["rgba(245,158,11,0.34)", "rgba(56,189,248,0.24)", "rgba(129,140,248,0.16)", "rgba(245,158,11,0.10)", "rgba(56,189,248,0.08)"]
+          : ["rgba(56,189,248,0.24)", "rgba(129,140,248,0.18)", "rgba(52,211,153,0.13)", "rgba(56,189,248,0.09)", "rgba(129,140,248,0.07)"];
 
     palette.forEach((stroke, idx) => {
       ctx.beginPath();
       ctx.strokeStyle = stroke;
-      ctx.lineWidth = idx === 0 ? 2.2 : 1.4;
-      const freq = 0.012 + idx * 0.005;
-      const offset = phase * (1 + idx * 0.35);
-      for (let x = 0; x <= w; x += 6) {
+      ctx.lineWidth = idx === 0 ? 2.2 : 1.3;
+      const freq = 0.007 + idx * 0.003;
+      const offset = phase * (1 + idx * 0.28);
+      const yCenter = h * (0.28 + idx * 0.12);
+      for (let x = 0; x <= w; x += 8) {
         const env = Math.sin((x / w) * Math.PI);
-        const y = h / 2 + Math.sin(x * freq + offset) * ampBase * (1 - idx * 0.2) * env;
+        const y = yCenter + Math.sin(x * freq + offset) * ampBase * (1 - idx * 0.12) * env;
         if (x === 0) ctx.moveTo(x, y);
         else ctx.lineTo(x, y);
       }
