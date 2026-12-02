@@ -15,19 +15,46 @@ DEFAULT_DATASET = TRAIN_DIR / "data" / "sara_train.jsonl"
 DEFAULT_OUT = TRAIN_DIR / "outputs" / "sara-qlora"
 
 
-def check_vram_preflight() -> None:
+def unload_ollama_vram() -> None:
+    """Ask local Ollama to unload any resident models so GPU VRAM is free for training."""
+    import json
+    import urllib.request
+
+    try:
+        with urllib.request.urlopen("http://localhost:11434/api/ps", timeout=2.0) as resp:
+            running = json.loads(resp.read().decode("utf-8")).get("models", [])
+        for m in running:
+            name = m.get("name")
+            if not name:
+                continue
+            req = urllib.request.Request(
+                "http://localhost:11434/api/generate",
+                data=json.dumps({"model": name, "keep_alive": 0}).encode("utf-8"),
+                headers={"Content-Type": "application/json"},
+                method="POST",
+            )
+            with urllib.request.urlopen(req, timeout=3.0):
+                print(f"Unloaded Ollama model '{name}' to free GPU VRAM.")
+    except Exception:
+        pass
+
+
+def check_vram_preflight() -> float:
     import torch
 
     if not torch.cuda.is_available():
         raise RuntimeError("CUDA GPU not detected by PyTorch. Install CUDA PyTorch via training/setup_train_env.ps1.")
+    unload_ollama_vram()
+    torch.cuda.empty_cache()
     free_bytes, total_bytes = torch.cuda.mem_get_info(0)
     free_gb = free_bytes / (1024**3)
     total_gb = total_bytes / (1024**3)
     print(f"GPU: {torch.cuda.get_device_name(0)} | Free VRAM: {free_gb:.2f} GB / {total_gb:.2f} GB")
     if free_gb < 3.0:
         print(
-            "WARNING: Free VRAM is under 3.0 GB. Close Ollama / heavy browser tabs before training to avoid OOM."
+            "WARNING: Free VRAM is under 3.0 GB. Enabling offload_layers='auto' to stream overflow layers from RAM."
         )
+    return free_gb
 
 
 def write_modelfile(gguf_path: Path, out_dir: Path) -> Path:
@@ -43,7 +70,7 @@ def write_modelfile(gguf_path: Path, out_dir: Path) -> Path:
 
 
 def train(args: argparse.Namespace) -> None:
-    check_vram_preflight()
+    free_gb = check_vram_preflight()
     if not args.dataset.exists():
         raise FileNotFoundError(f"Dataset not found at {args.dataset}. Run prepare_sara_dataset.py first.")
 
@@ -56,12 +83,15 @@ def train(args: argparse.Namespace) -> None:
 
     model_id = MODEL_MAP[args.model]
     print(f"Loading 4-bit base model: {model_id} (max_seq_length={args.max_seq_length}) ...")
-    model, tokenizer = FastLanguageModel.from_pretrained(
-        model_name=model_id,
-        max_seq_length=args.max_seq_length,
-        dtype=None,
-        load_in_4bit=True,
-    )
+    load_kwargs = {
+        "model_name": model_id,
+        "max_seq_length": args.max_seq_length,
+        "dtype": None,
+        "load_in_4bit": True,
+    }
+    if free_gb < 2.8:
+        load_kwargs["offload_layers"] = "auto"
+    model, tokenizer = FastLanguageModel.from_pretrained(**load_kwargs)
 
     model = FastLanguageModel.get_peft_model(
         model,
