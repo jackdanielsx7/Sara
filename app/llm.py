@@ -242,10 +242,22 @@ class JarvisAgent:
         conv_id: int,
         project_id: int | None,
     ) -> tuple[str, list[dict[str, Any]]]:
-        """Deterministic command & NLP assistant when Ollama is offline or model is not pulled yet."""
-        text = user_message.strip()
+        """Deterministic command & NLP assistant when Ollama is offline or for spoken fast-path."""
+        text = re.sub(r"[.!?]+$", "", user_message.strip()).strip()
+        word_nums = {
+            "one": "1", "two": "2", "three": "3", "four": "4", "five": "5",
+            "six": "6", "seven": "7", "eight": "8", "nine": "9", "ten": "10",
+        }
         lower = text.lower()
+        for w, d in word_nums.items():
+            lower = re.sub(rf"\btask\s+#?{w}\b", f"task #{d}", lower)
         events: list[dict[str, Any]] = []
+
+        if any(k in lower for k in ("what time", "current time", "time is it", "date today")):
+            from datetime import datetime, timedelta, timezone
+
+            ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
+            return f"The current time is **{ist_now.strftime('%I:%M %p IST')}** on **{ist_now.strftime('%A, %d %b %Y')}**.", events
 
         if any(k in lower for k in ("briefing", "morning", "today's focus", "today focus", "what should i do")):
             res = self.tool_executor.invoke("get_daily_briefing", {}, conversation_id=conv_id)
@@ -370,7 +382,7 @@ class JarvisAgent:
                 sync_note = " (synced to Google Calendar)" if r.get("google_event_id") else ""
                 return f"Reminder set **#{r['id']}**: _{r['title']}_ at `{r['remind_at']}`{sync_note}", events
 
-        if lower.startswith(("add task", "create task", "todo:")):
+        if re.match(r"^(?:add|create)\s+(?:a\s+)?(?:new\s+)?task\b|^todo:|^remind me", lower):
             dump = parse_and_store_brain_dump(self.db, self.memory_service, text, default_project_id=project_id)
             created = dump["tasks_created"]
             if created:

@@ -85,6 +85,28 @@ def _get_whisper_model() -> Any:
     return _whisper_model
 
 
+def _decode_audio_to_16k_mono(file_path: str) -> Any:
+    """Decode webm/wav/ogg audio to 16kHz mono float32 numpy array without metadata_errors bug."""
+    import av
+    import numpy as np
+
+    resampler = av.AudioResampler(format="flt", layout="mono", rate=16000)
+    chunks: list[np.ndarray] = []
+    with av.open(file_path, mode="r") as container:
+        audio_stream = next((s for s in container.streams if s.type == "audio"), None)
+        if audio_stream is None:
+            return np.zeros(0, dtype=np.float32)
+        for frame in container.decode(audio_stream):
+            for resampled in resampler.resample(frame):
+                arr = resampled.to_ndarray()
+                chunks.append(arr.reshape(-1))
+        for resampled in resampler.resample(None):
+            chunks.append(resampled.to_ndarray().reshape(-1))
+    if not chunks:
+        return np.zeros(0, dtype=np.float32)
+    return np.concatenate(chunks).astype(np.float32, copy=False)
+
+
 def transcribe_audio(audio_bytes: bytes, suffix: str = ".webm") -> str:
     """Transcribe recorded microphone audio locally using Faster-Whisper."""
     if not audio_bytes:
@@ -94,7 +116,10 @@ def transcribe_audio(audio_bytes: bytes, suffix: str = ".webm") -> str:
     os.close(fd)
     try:
         Path(tmp_path).write_bytes(audio_bytes)
-        segments, _ = model.transcribe(tmp_path, beam_size=1, vad_filter=True)
+        audio_np = _decode_audio_to_16k_mono(tmp_path)
+        if audio_np.size == 0:
+            return ""
+        segments, _ = model.transcribe(audio_np, beam_size=1, vad_filter=True)
         text = " ".join(seg.text.strip() for seg in segments if seg.text.strip())
         return text.strip()
     finally:

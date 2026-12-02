@@ -66,6 +66,7 @@ function toast(message, kind = "info") {
 const holoWaveState = {
   mode: "idle",
   intensity: "calm",
+  micLevel: 0,
   demoTimer: null,
 };
 
@@ -113,7 +114,7 @@ function startHoloWaveEngine() {
 
     const mult = holoWaveState.intensity === "hyper" ? 1.55 : (holoWaveState.intensity === "calm" ? 0.65 : 1.0);
     const activeBoost = holoWaveState.mode === "listening"
-      ? 2.2
+      ? 1.6 + holoWaveState.micLevel * 2.8
       : (holoWaveState.mode === "speaking" ? 1.85 : (holoWaveState.mode === "thinking" ? 1.35 : 0.75));
     const ampBase = 24 * mult * activeBoost;
     const speed = (holoWaveState.mode === "idle" ? 0.025 : 0.068) * mult;
@@ -242,11 +243,13 @@ async function toggleVoiceMic() {
   }
 
   if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
-    toast("Microphone access unavailable in this browser context.");
+    toast("Microphone access unavailable in this browser context.", "error");
     return;
   }
 
   stopSpeaking();
+  let vadCtx = null;
+  let vadRaf = null;
   try {
     const stream = await navigator.mediaDevices.getUserMedia({ audio: true });
     state.mediaStream = stream;
@@ -258,6 +261,44 @@ async function toggleVoiceMic() {
     const recorder = mimeType ? new MediaRecorder(stream, { mimeType }) : new MediaRecorder(stream);
     state.mediaRecorder = recorder;
 
+    // Web Audio VAD: live wave level + auto-stop after 1.5s of silence once speech is detected
+    let heardSpeech = false;
+    let lastVoiceAt = performance.now();
+    const startedAt = performance.now();
+    try {
+      const AC = window.AudioContext || window.webkitAudioContext;
+      vadCtx = new AC();
+      const src = vadCtx.createMediaStreamSource(stream);
+      const analyser = vadCtx.createAnalyser();
+      analyser.fftSize = 512;
+      src.connect(analyser);
+      const buf = new Uint8Array(analyser.frequencyBinCount);
+
+      const monitorVad = () => {
+        if (!state.isListening) return;
+        analyser.getByteTimeDomainData(buf);
+        let peak = 0;
+        for (let i = 0; i < buf.length; i++) {
+          const v = Math.abs(buf[i] - 128) / 128;
+          if (v > peak) peak = v;
+        }
+        holoWaveState.micLevel = Math.min(1, peak * 3.5);
+        const now = performance.now();
+        if (peak > 0.045) {
+          heardSpeech = true;
+          lastVoiceAt = now;
+        } else if (heardSpeech && now - lastVoiceAt > 1500) {
+          if (recorder.state === "recording") recorder.stop();
+          return;
+        } else if (!heardSpeech && now - startedAt > 7000) {
+          if (recorder.state === "recording") recorder.stop();
+          return;
+        }
+        vadRaf = requestAnimationFrame(monitorVad);
+      };
+      vadRaf = requestAnimationFrame(monitorVad);
+    } catch (_) {}
+
     recorder.ondataavailable = (ev) => {
       if (ev.data && ev.data.size > 0) state.audioChunks.push(ev.data);
     };
@@ -265,12 +306,16 @@ async function toggleVoiceMic() {
     recorder.onstart = () => {
       state.isListening = true;
       $("#voiceMicBtn").classList.add("listening");
-      $("#voiceMicLabel").textContent = "Stop & Send";
-      setVoiceHudState("listening", "Listening (Local Whisper)...", "Speak clearly, then click Stop & Send.");
+      $("#voiceMicLabel").textContent = "Listening...";
+      toast("Listening — speak now", "info");
+      setVoiceHudState("listening", "Listening...", "Auto-sends after pause or click Listening... to stop.");
     };
 
     recorder.onstop = async () => {
       state.isListening = false;
+      holoWaveState.micLevel = 0;
+      if (vadRaf) cancelAnimationFrame(vadRaf);
+      if (vadCtx) vadCtx.close().catch(() => {});
       $("#voiceMicBtn").classList.remove("listening");
       $("#voiceMicLabel").textContent = "Speak";
       if (state.mediaStream) {
@@ -284,12 +329,15 @@ async function toggleVoiceMic() {
         return;
       }
 
-      setVoiceHudState("thinking", "Transcribing locally...", "Running Faster-Whisper on your voice...");
+      setVoiceHudState("thinking", "Transcribing locally...", "Running Faster-Whisper...");
       try {
         const fd = new FormData();
         fd.append("audio", blob, "voice.webm");
         const res = await fetch("/api/voice/transcribe", { method: "POST", body: fd });
-        if (!res.ok) throw new Error("Local transcription failed");
+        if (!res.ok) {
+          const err = await res.json().catch(() => ({}));
+          throw new Error(err.detail || "Local transcription failed");
+        }
         const data = await res.json();
         const transcript = (data.text || "").trim();
         if (!transcript) {
@@ -300,31 +348,41 @@ async function toggleVoiceMic() {
         $("#chatInput").value = transcript;
         await handleVoiceCommand(transcript);
       } catch (err) {
-        toast(err.message);
+        toast(err.message, "error");
         setVoiceHudState("idle", "SARA AGENT Voice Ready", "Transcription error.");
       }
     };
 
     recorder.start();
   } catch (err) {
-    toast(`Mic permission error: ${err.message}`);
+    toast(`Mic permission error: ${err.message}`, "error");
     setVoiceHudState("idle", "SARA AGENT Voice Ready", "Allow microphone access to use voice.");
   }
 }
 
 async function handleVoiceCommand(transcript) {
   if (!transcript) return;
-  const lower = transcript.toLowerCase();
+  const lower = transcript.replace(/[.!?]+$/g, "").trim().toLowerCase();
 
   // Direct UI navigation voice shortcuts
-  if (lower.startsWith("open projects") || lower.startsWith("show projects")) {
+  if (lower.startsWith("open projects") || lower.startsWith("show projects") || lower.startsWith("go to projects")) {
     switchView("projects");
-    if (state.autoSpeak) speakCharacterVoice("Opening your projects and tasks, sir.");
+    toast("Opened Projects & Tasks", "success");
     return;
   }
-  if (lower.startsWith("open settings") || lower.startsWith("voice settings")) {
+  if (lower.startsWith("open sessions") || lower.startsWith("show sessions") || lower.startsWith("show history")) {
+    switchView("sessions");
+    toast("Opened Sessions", "success");
+    return;
+  }
+  if (lower.startsWith("open settings") || lower.startsWith("voice settings") || lower.startsWith("go to settings")) {
     switchView("system");
-    if (state.autoSpeak) speakCharacterVoice("Opening voice and model settings.");
+    toast("Opened Settings", "success");
+    return;
+  }
+  if (lower === "new chat" || lower === "new session" || lower === "start new chat") {
+    $("#sidebarNewChatBtn")?.click();
+    toast("Started new chat", "success");
     return;
   }
   const matchedSec = state.sections.find((s) => lower.includes(`open ${s.name.toLowerCase()}`));
