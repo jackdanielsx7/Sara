@@ -1121,6 +1121,7 @@ function setupModals() {
 }
 
 function bindEvents() {
+  $("#brandHomeBtn")?.addEventListener("click", () => switchView("chat"));
   $$(".nav-btn[data-view]").forEach((btn) => btn.addEventListener("click", () => switchView(btn.dataset.view)));
 
   $("#voiceMicBtn").addEventListener("click", toggleVoiceMic);

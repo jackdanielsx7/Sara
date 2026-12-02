@@ -64,6 +64,18 @@ html, body {
   padding-bottom: 14px;
   border-bottom: 1px solid var(--border);
 }
+.brand-btn {
+  background: transparent;
+  border: none;
+  border-bottom: 1px solid var(--border);
+  color: var(--text);
+  width: 100%;
+  text-align: left;
+  cursor: pointer;
+  padding: 0 0 14px;
+  transition: opacity 0.15s ease;
+}
+.brand-btn:hover { opacity: 0.86; }
 
 .reactor-ring {
   width: 38px;
