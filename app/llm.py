@@ -356,6 +356,15 @@ class JarvisAgent:
             lines = "\n".join(f"- **#{p['id']} {p['name']}** ({p['done_tasks'] or 0}/{p['total_tasks']} done)" for p in projs)
             return f"**Active Projects:**\n{lines}", events
 
+        if any(k in lower for k in ("phone message", "phone notification", "read sms", "check sms", "text message", "check my phone")):
+            res = self.tool_executor.invoke("list_phone_messages", {"limit": 6}, conversation_id=conv_id)
+            events.append(res)
+            msgs = res["output"]
+            if not msgs:
+                return "No phone messages or notifications synced yet. Pair your phone in **Settings → 📱 Phone Sync**.", events
+            lines = "\n".join(f"- `[{m['channel'].upper()}]` **{m['sender'] or m['title'] or m['phone_number']}**: {m['body']}" for m in msgs)
+            return f"**Recent Phone Messages & Notifications:**\n{lines}", events
+
         if any(k in lower for k in ("check email", "read email", "my email", "gmail", "inbox")):
             res = self.tool_executor.invoke("list_emails", {"limit": 5}, conversation_id=conv_id)
             events.append(res)

@@ -16,6 +16,7 @@ from app.security import is_safe_workspace_path
 from app.services.briefing import build_daily_briefing
 from app.services.google_workspace import list_recent_emails, send_gmail
 from app.services.memory import MemoryService
+from app.services.phone_bridge import push_to_ntfy_if_configured, record_phone_event
 from app.services.reminders import create_reminder_record, parse_remind_at
 
 
@@ -267,9 +268,51 @@ OLLAMA_TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "list_phone_messages",
+            "description": "List synced phone SMS text messages and mobile notifications.",
+            "parameters": {
+                "type": "object",
+                "properties": {"limit": {"type": "integer"}},
+                "required": [],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "send_phone_notification",
+            "description": "Push a notification to the user's connected phone.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "title": {"type": "string"},
+                    "body": {"type": "string"},
+                },
+                "required": ["body"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "send_sms_message",
+            "description": "Queue an outbound SMS text message to the user's phone (requires user approval).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "phone_number": {"type": "string"},
+                    "body": {"type": "string"},
+                },
+                "required": ["phone_number", "body"],
+            },
+        },
+    },
 ]
 
-CONFIRM_REQUIRED_TOOLS = {"delete_task", "archive_project", "send_email"}
+CONFIRM_REQUIRED_TOOLS = {"delete_task", "archive_project", "send_email", "send_sms_message"}
 
 
 class ToolExecutor:
@@ -623,6 +666,40 @@ class ToolExecutor:
 
         if tool_name == "send_email":
             return send_gmail(str(args["to"]), str(args["subject"]), str(args["body"]))
+
+        if tool_name == "list_phone_messages":
+            limit = int(args.get("limit", 10))
+            with self.db.connect() as conn:
+                rows = conn.execute(
+                    "SELECT id, direction, channel, sender, phone_number, title, body, status, created_at FROM phone_messages ORDER BY id DESC LIMIT ?",
+                    (limit,),
+                ).fetchall()
+            return [dict(r) for r in rows]
+
+        if tool_name == "send_phone_notification":
+            title = str(args.get("title", "SARA AGENT"))
+            body = str(args["body"])
+            ntfy_ok = push_to_ntfy_if_configured(self.db, title, body)
+            item = record_phone_event(
+                self.db,
+                direction="outbound",
+                channel="notification",
+                body=body,
+                title=title,
+                status="sent" if ntfy_ok else "queued",
+            )
+            item["ntfy_pushed"] = ntfy_ok
+            return item
+
+        if tool_name == "send_sms_message":
+            return record_phone_event(
+                self.db,
+                direction="outbound",
+                channel="sms",
+                body=str(args["body"]),
+                phone_number=str(args["phone_number"]),
+                status="queued",
+            )
 
         raise ValueError(f"Unknown tool: {tool_name}")
 

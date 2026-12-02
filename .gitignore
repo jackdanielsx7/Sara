@@ -29,6 +29,7 @@ ENV/
 
 # Training outputs & weights
 training/outputs/
+unsloth_compiled_cache/
 *.gguf
 
 # Local databases & logs

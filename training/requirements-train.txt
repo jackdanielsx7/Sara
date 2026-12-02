@@ -1,12 +1,32 @@
 --extra-index-url https://download.pytorch.org/whl/cu124
-torch>=2.5.0
-transformers>=4.46.0
-datasets>=3.0.0
-accelerate>=1.0.0
-peft>=0.13.0
-trl>=0.12.0
-bitsandbytes>=0.44.0
-unsloth
-sentencepiece
-protobuf
-huggingface_hub
+
+# Known-good QLoRA stack for the 6 GB RTX 4050 (verified 2026-11-30, 2-step smoke run OK).
+# These are exact pins on purpose:
+#  * torch must stay on the cu124 build — a plain `torch>=` lets pip pick a newer
+#    CUDA/CPU wheel from PyPI and silently kills GPU support.
+#  * torchvision must match torch (0.21 <-> 2.6); a mismatch breaks `import unsloth`
+#    with "operator torchvision::nms does not exist".
+#  * triton-windows must match torch (3.2 <-> 2.6); newer triton drops
+#    `triton.compiler.compiler.AttrsDescriptor` and breaks `import unsloth_zoo`.
+#  * xformers / torchao come in as unsloth deps — they must be pinned to the
+#    torch-2.6 builds too, or `from transformers import AutoProcessor` dies on
+#    `torch.utils._pytree.register_constant` (torchao 0.18) before training starts.
+# torchaudio is intentionally omitted: no cu124 build works with torch 2.6 and
+# it is not needed for text QLoRA.
+torch==2.6.0+cu124
+torchvision==0.21.0+cu124
+triton-windows==3.2.0.post21
+xformers==0.0.29.post3
+torchao==0.13.0
+# Unsloth must still be the first import in the training script; keep it true in
+# setup verification too.
+transformers==5.17.0
+trl==1.15.0
+peft==0.22.0
+accelerate==1.16.0
+bitsandbytes==0.50.2
+datasets==4.8.5
+unsloth==2026.11.12
+sentencepiece==0.2.3
+protobuf==7.36.2
+huggingface_hub==1.33.0

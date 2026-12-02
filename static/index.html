@@ -216,7 +216,8 @@
           <button type="button" class="pill-filter active" data-stab="voice">🎙 Voice & Speech</button>
           <button type="button" class="pill-filter" data-stab="model">🧠 AI Model (Ollama)</button>
           <button type="button" class="pill-filter" data-stab="google">📧 Google & Reminders</button>
-          <button type="button" class="pill-filter" data-stab="specs">🖥 System & Workspace</button>
+          <button type="button" class="pill-filter" data-stab="phone">📱 Phone Sync</button>
+          <button type="button" class="pill-filter" data-stab="specs">🖥 System & Security</button>
         </div>
 
         <div class="settings-pane active" id="stab-voice">
@@ -338,6 +339,40 @@
                 <button type="submit" class="btn-primary">+ Set</button>
               </form>
               <div id="remindersList" class="specs-list muted">No reminders set.</div>
+            </div>
+          </div>
+        </div>
+
+        <div class="settings-pane" id="stab-phone">
+          <div class="system-grid">
+            <div class="panel-card form-stack">
+              <h3>Phone Pairing & Security Token</h3>
+              <div id="phoneStatusBox" class="specs-list muted">Loading phone bridge...</div>
+              <label>
+                <span>Optional ntfy Push Topic URL (instant mobile alerts)</span>
+                <input id="phoneNtfyInput" type="text" placeholder="https://ntfy.sh/my-private-sara-topic" />
+              </label>
+              <div class="form-actions">
+                <button type="button" id="savePhoneNtfyBtn" class="btn-primary">Save Push URL</button>
+                <button type="button" id="rotatePhoneTokenBtn" class="btn-secondary">↻ Rotate Token</button>
+              </div>
+            </div>
+
+            <div class="panel-card form-stack">
+              <div class="section-header">
+                <h3 style="margin:0;">SMS & Notifications Feed</h3>
+                <button type="button" id="refreshPhoneMsgsBtn" class="mini-btn">↻ Refresh</button>
+              </div>
+              <form id="phoneSendForm" class="inline-form">
+                <select id="phoneSendChannel" class="input-select">
+                  <option value="notification">Push Notification</option>
+                  <option value="sms">Queue SMS</option>
+                </select>
+                <input id="phoneSendTo" type="text" placeholder="Phone # (for SMS)" />
+                <input id="phoneSendBody" type="text" placeholder="Message text..." required />
+                <button type="submit" class="btn-primary">Send</button>
+              </form>
+              <div id="phoneMessagesList" class="specs-list muted">No phone messages synced yet.</div>
             </div>
           </div>
         </div>

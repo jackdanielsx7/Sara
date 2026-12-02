@@ -27,6 +27,7 @@ RATE_LIMITS: dict[str, int] = {
     "/api/chat": 45,
     "/api/voice/": 45,
     "/api/google/": 30,
+    "/api/phone/": 60,
 }
 
 

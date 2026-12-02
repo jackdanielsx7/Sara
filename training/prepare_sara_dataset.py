@@ -101,6 +101,40 @@ CORE_SARA_EXAMPLES: list[dict[str, Any]] = [
         "Good evening Sara, how are systems looking?",
         "Good evening, sir. All local systems and voice services are online and ready for your command.",
     ),
+    # --- Coding Brains & Architecture ---
+    _make_sample(
+        "Scan my Atlas Engine project for TODOs and open issues",
+        "I scanned your project workspace and found 2 TODO markers in `app/main.py` and `app/db.py`.",
+        {"name": "scan_project_workspace", "arguments": {"project_id": 1}},
+        {"project": "Atlas Engine", "files": ["app/main.py", "app/db.py"], "todos": ["app/main.py:42: # TODO: add rate limiter"]},
+    ),
+    _make_sample(
+        "Write a clean Python FastAPI dependency that validates a bearer token in constant time.",
+        "```python\nimport hmac\nfrom fastapi import Header, HTTPException\n\ndef require_token(x_token: str | None = Header(default=None)) -> None:\n    expected = 'your-secret-token'\n    if not x_token or not hmac.compare_digest(x_token.encode(), expected.encode()):\n        raise HTTPException(status_code=401, detail='Unauthorized')\n```",
+    ),
+    _make_sample(
+        "Why is my SQLite query slow when searching 10,000 notes, and how do I fix it?",
+        "Full table `LIKE '%term%'` scans every row. Create an **FTS5 virtual table** with `INSERT/DELETE/UPDATE` triggers and query with `MATCH` + `bm25()` for sub-millisecond full-text search.",
+    ),
+    # --- Phone Sync (Notifications & SMS) ---
+    _make_sample(
+        "Check my phone messages and notifications",
+        "You have a new SMS from Mom: 'Call me when you're free' and a notification from GitHub.",
+        {"name": "list_phone_messages", "arguments": {"limit": 6}},
+        [{"channel": "sms", "sender": "Mom", "body": "Call me when you're free"}, {"channel": "notification", "title": "GitHub", "body": "Build passed"}],
+    ),
+    _make_sample(
+        "Send a notification to my phone saying build finished",
+        "Notification pushed to your phone: 'build finished'.",
+        {"name": "send_phone_notification", "arguments": {"title": "SARA AGENT", "body": "Build finished"}},
+        {"id": 10, "channel": "notification", "status": "sent"},
+    ),
+    _make_sample(
+        "Send an SMS to +919876543210 saying I will be there in 10 minutes",
+        "I've queued that SMS to +919876543210 for your approval in the Command Center.",
+        {"name": "send_sms_message", "arguments": {"phone_number": "+919876543210", "body": "I will be there in 10 minutes"}},
+        {"requires_approval": True, "proposal_id": 5, "message": "Action queued for your approval (#5)"},
+    ),
 ]
 
 

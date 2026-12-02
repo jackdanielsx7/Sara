@@ -937,7 +937,40 @@ async function loadSettings() {
     <div class="spec-row"><span>Stored Memories</span><strong>${cnt.memories ?? 0}</strong></div>
   `;
 
-  await loadGoogleAndReminders();
+  await Promise.all([loadGoogleAndReminders(), loadPhoneBridge()]);
+}
+
+async function loadPhoneBridge() {
+  const [pStatus, msgs] = await Promise.all([
+    api("/api/phone/status"),
+    api("/api/phone/messages?limit=12"),
+  ]);
+
+  const box = $("#phoneStatusBox");
+  if (box) {
+    box.innerHTML = `
+      <div class="spec-row"><span>Webhook URL</span><code class="mono">${escapeHtml(pStatus.webhook_url)}</code></div>
+      <div class="spec-row"><span>Outbound Poller</span><code class="mono">${escapeHtml(pStatus.outbound_url)}</code></div>
+      <div class="spec-row"><span>Header <code>X-Sara-Phone-Token</code></span><code class="mono">${escapeHtml(pStatus.pairing_token)}</code></div>
+      <div class="spec-row"><span>Synced Messages</span><strong>${pStatus.total_messages}</strong></div>
+    `;
+  }
+  if ($("#phoneNtfyInput") && pStatus.ntfy_url !== undefined) {
+    $("#phoneNtfyInput").value = pStatus.ntfy_url;
+  }
+
+  const list = $("#phoneMessagesList");
+  if (list) {
+    list.innerHTML = msgs.map((m) => `
+      <div class="spec-row" style="flex-direction:column;gap:2px;">
+        <div>
+          <span class="badge">${escapeHtml(m.channel)} · ${escapeHtml(m.direction)}</span>
+          <strong>${escapeHtml(m.sender || m.title || m.phone_number || "Phone")}</strong>
+        </div>
+        <div>${escapeHtml(m.body)}</div>
+      </div>
+    `).join("") || `<div class="muted">No phone messages synced yet.</div>`;
+  }
 }
 
 async function loadGoogleAndReminders() {
@@ -1312,8 +1345,38 @@ function bindEvents() {
     await api("/api/reminders", { method: "POST", body: JSON.stringify({ title, remind_at: remindAt }) });
     $("#reminderTitleInput").value = "";
     $("#reminderTimeInput").value = "";
-    toast("Reminder set");
+    toast("Reminder set", "success");
     loadGoogleAndReminders();
+  });
+
+  $("#savePhoneNtfyBtn")?.addEventListener("click", async () => {
+    const ntfy_url = $("#phoneNtfyInput").value.trim();
+    await api("/api/phone/ntfy", { method: "POST", body: JSON.stringify({ ntfy_url }) });
+    toast("Phone push URL saved", "success");
+    loadPhoneBridge();
+  });
+
+  $("#rotatePhoneTokenBtn")?.addEventListener("click", async () => {
+    await api("/api/phone/token/rotate", { method: "POST" });
+    toast("Phone security token rotated", "success");
+    loadPhoneBridge();
+  });
+
+  $("#refreshPhoneMsgsBtn")?.addEventListener("click", loadPhoneBridge);
+
+  $("#phoneSendForm")?.addEventListener("submit", async (e) => {
+    e.preventDefault();
+    const channel = $("#phoneSendChannel").value;
+    const phone_number = $("#phoneSendTo").value.trim();
+    const body = $("#phoneSendBody").value.trim();
+    if (!body) return;
+    await api("/api/phone/send", {
+      method: "POST",
+      body: JSON.stringify({ channel, phone_number, title: "SARA AGENT", body }),
+    });
+    $("#phoneSendBody").value = "";
+    toast(channel === "sms" ? "SMS queued for phone" : "Notification pushed", "success");
+    loadPhoneBridge();
   });
 
   $("#testOllamaBtn").addEventListener("click", async () => {

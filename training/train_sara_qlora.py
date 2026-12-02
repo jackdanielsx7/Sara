@@ -47,11 +47,12 @@ def train(args: argparse.Namespace) -> None:
     if not args.dataset.exists():
         raise FileNotFoundError(f"Dataset not found at {args.dataset}. Run prepare_sara_dataset.py first.")
 
+    # unsloth MUST be imported before transformers/trl so its patches apply first.
+    from unsloth import FastLanguageModel, is_bfloat16_supported
+
     import torch
     from datasets import load_dataset
-    from transformers import TrainingArguments
-    from trl import SFTTrainer
-    from unsloth import FastLanguageModel, is_bfloat16_supported
+    from trl import SFTConfig, SFTTrainer
 
     model_id = MODEL_MAP[args.model]
     print(f"Loading 4-bit base model: {model_id} (max_seq_length={args.max_seq_length}) ...")
@@ -87,13 +88,13 @@ def train(args: argparse.Namespace) -> None:
     args.output_dir.mkdir(parents=True, exist_ok=True)
     trainer = SFTTrainer(
         model=model,
-        tokenizer=tokenizer,
+        processing_class=tokenizer,
         train_dataset=formatted_ds,
-        dataset_text_field="text",
-        max_seq_length=args.max_seq_length,
-        dataset_num_proc=1,
-        packing=False,
-        args=TrainingArguments(
+        args=SFTConfig(
+            dataset_text_field="text",
+            max_length=args.max_seq_length,
+            dataset_num_proc=1,
+            packing=False,
             per_device_train_batch_size=1,
             gradient_accumulation_steps=8,
             warmup_steps=5,

@@ -153,6 +153,23 @@ class EmailSendRequest(BaseModel):
     body: str = Field(..., min_length=1, max_length=8000)
 
 
+class PhoneWebhookMessage(BaseModel):
+    channel: Literal["sms", "notification"] = "sms"
+    sender: str = ""
+    phone_number: str = ""
+    app_name: str = ""
+    title: str = ""
+    body: str = Field(..., min_length=1, max_length=4000)
+
+
+class PhoneSendRequest(BaseModel):
+    channel: Literal["sms", "notification"] = "sms"
+    phone_number: str = ""
+    title: str = "SARA AGENT"
+    body: str = Field(..., min_length=1, max_length=2000)
+    ntfy_topic_url: str | None = None
+
+
 class HabitCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     target_cadence: str = "daily"

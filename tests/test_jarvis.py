@@ -279,6 +279,37 @@ class JarvisTestSuite(unittest.TestCase):
         from app.security import is_safe_workspace_path
         self.assertFalse(is_safe_workspace_path("C:\\Windows"))
 
+    def test_phone_bridge_security_and_sms_sync(self) -> None:
+        status = self.client.get("/api/phone/status").json()
+        token = status["pairing_token"]
+        self.assertTrue(len(token) >= 16)
+
+        # Reject missing/invalid token
+        unauth = self.client.post("/api/phone/webhook", json={"channel": "sms", "body": "hi"})
+        self.assertEqual(unauth.status_code, 401)
+
+        # Accept valid token
+        ok = self.client.post(
+            "/api/phone/webhook",
+            headers={"X-Sara-Phone-Token": token},
+            json={"channel": "sms", "sender": "Alex", "phone_number": "+15550100", "body": "Meeting at 6?"},
+        )
+        self.assertEqual(ok.status_code, 201)
+
+        msgs = self.client.get("/api/phone/messages").json()
+        self.assertEqual(len(msgs), 1)
+        self.assertEqual(msgs[0]["sender"], "Alex")
+
+        # Outbound SMS queuing & phone polling
+        queued = self.client.post(
+            "/api/phone/send",
+            json={"channel": "sms", "phone_number": "+15550100", "body": "Confirmed!"},
+        )
+        self.assertEqual(queued.status_code, 201)
+        polled = self.client.get("/api/phone/outbound", headers={"X-Sara-Phone-Token": token}).json()
+        self.assertEqual(len(polled), 1)
+        self.assertEqual(polled[0]["body"], "Confirmed!")
+
 
 if __name__ == "__main__":
     unittest.main()
