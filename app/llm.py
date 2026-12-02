@@ -259,6 +259,25 @@ class JarvisAgent:
             ist_now = datetime.now(timezone(timedelta(hours=5, minutes=30)))
             return f"The current time is **{ist_now.strftime('%I:%M %p IST')}** on **{ist_now.strftime('%A, %d %b %Y')}**.", events
 
+        fx_match = re.search(
+            r"\b(?:convert\s+)?(\d+(?:\.\d+)?)?\s*([a-z]{3})\s+(?:to|into|in)\s+([a-z]{3})\b",
+            lower,
+        )
+        if fx_match:
+            amt = float(fx_match.group(1) or 1.0)
+            src = fx_match.group(2).upper()
+            dst = fx_match.group(3).upper()
+            res = self.tool_executor.invoke(
+                "convert_currency",
+                {"amount": amt, "from_currency": src, "to_currency": dst},
+                conversation_id=conv_id,
+            )
+            events.append(res)
+            if res["ok"]:
+                out = res["output"]
+                return f"**{out['amount']} {out['from']}** = **{out['converted']} {out['to']}** (1 {out['from']} = {out['rate']} {out['to']}).", events
+            return f"Currency conversion failed: {res['output'].get('error', 'Network error')}", events
+
         if any(k in lower for k in ("briefing", "morning", "today's focus", "today focus", "what should i do")):
             res = self.tool_executor.invoke("get_daily_briefing", {}, conversation_id=conv_id)
             events.append(res)

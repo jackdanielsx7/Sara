@@ -310,6 +310,24 @@ class JarvisTestSuite(unittest.TestCase):
         self.assertEqual(len(polled), 1)
         self.assertEqual(polled[0]["body"], "Confirmed!")
 
+    def test_currency_conversion_tool_and_chat(self) -> None:
+        class _FakeResp:
+            def raise_for_status(self) -> None:
+                pass
+
+            def json(self) -> dict:
+                return {"rates": {"INR": 84.5}, "time_last_update_utc": "2026-12-02"}
+
+        with (
+            patch("app.llm.OllamaClient.chat", side_effect=RuntimeError("offline")),
+            patch("app.tools.get_client") as mock_client,
+        ):
+            mock_client.return_value.get.return_value = _FakeResp()
+            res = self.client.post("/api/chat", json={"message": "convert 100 usd into inr"})
+        self.assertEqual(res.status_code, 200)
+        self.assertIn("8450.0", res.json()["reply"])
+        self.assertEqual(res.json()["tool_events"][0]["tool_name"], "convert_currency")
+
 
 if __name__ == "__main__":
     unittest.main()

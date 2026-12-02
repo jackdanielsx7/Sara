@@ -12,6 +12,7 @@ import psutil
 
 from app.config import settings
 from app.db import Database, utc_now
+from app.net import get_client
 from app.security import is_safe_workspace_path
 from app.services.briefing import build_daily_briefing
 from app.services.google_workspace import list_recent_emails, send_gmail
@@ -307,6 +308,22 @@ OLLAMA_TOOLS_SCHEMA: list[dict[str, Any]] = [
                     "body": {"type": "string"},
                 },
                 "required": ["phone_number", "body"],
+            },
+        },
+    },
+    {
+        "type": "function",
+        "function": {
+            "name": "convert_currency",
+            "description": "Convert an amount from one currency to another using live exchange rates (e.g. USD to INR).",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "amount": {"type": "number"},
+                    "from_currency": {"type": "string"},
+                    "to_currency": {"type": "string"},
+                },
+                "required": ["from_currency", "to_currency"],
             },
         },
     },
@@ -700,6 +717,26 @@ class ToolExecutor:
                 phone_number=str(args["phone_number"]),
                 status="queued",
             )
+
+        if tool_name == "convert_currency":
+            amount = float(args.get("amount", 1.0))
+            src = str(args["from_currency"]).strip().upper()
+            dst = str(args["to_currency"]).strip().upper()
+            resp = get_client().get(f"https://open.er-api.com/v6/latest/{src}", timeout=5.0)
+            resp.raise_for_status()
+            data = resp.json()
+            rates = data.get("rates") or {}
+            if dst not in rates:
+                raise ValueError(f"Unsupported currency code: {dst}")
+            rate = float(rates[dst])
+            return {
+                "amount": amount,
+                "from": src,
+                "to": dst,
+                "rate": round(rate, 4),
+                "converted": round(amount * rate, 2),
+                "updated_utc": data.get("time_last_update_utc", ""),
+            }
 
         raise ValueError(f"Unknown tool: {tool_name}")
 

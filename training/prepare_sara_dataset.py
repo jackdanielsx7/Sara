@@ -135,6 +135,40 @@ CORE_SARA_EXAMPLES: list[dict[str, Any]] = [
         {"name": "send_sms_message", "arguments": {"phone_number": "+919876543210", "body": "I will be there in 10 minutes"}},
         {"requires_approval": True, "proposal_id": 5, "message": "Action queued for your approval (#5)"},
     ),
+    # --- Real-Time Currency Conversion ---
+    _make_sample(
+        "Convert 100 USD to INR",
+        "100.0 USD = 8,450.00 INR (1 USD = 84.50 INR).",
+        {"name": "convert_currency", "arguments": {"amount": 100, "from_currency": "USD", "to_currency": "INR"}},
+        {"amount": 100.0, "from": "USD", "to": "INR", "rate": 84.5, "converted": 8450.0},
+    ),
+    _make_sample(
+        "What is USD into INR right now?",
+        "1.0 USD = 84.50 INR based on the latest live exchange rate.",
+        {"name": "convert_currency", "arguments": {"amount": 1, "from_currency": "USD", "to_currency": "INR"}},
+        {"amount": 1.0, "from": "USD", "to": "INR", "rate": 84.5, "converted": 84.5},
+    ),
+    _make_sample(
+        "Convert 50 EUR into USD",
+        "50.0 EUR = 53.00 USD (1 EUR = 1.06 USD).",
+        {"name": "convert_currency", "arguments": {"amount": 50, "from_currency": "EUR", "to_currency": "USD"}},
+        {"amount": 50.0, "from": "EUR", "to": "USD", "rate": 1.06, "converted": 53.0},
+    ),
+    # --- Greetings & General Conversation ---
+    _make_sample("Hi Sara", "Hello, sir! All systems are ready. What would you like to tackle today?"),
+    _make_sample("Good morning Sara", "Good morning! Would you like me to check your open tasks, reminders, or emails?"),
+    _make_sample("Who are you and what can you do?", "I am SARA AGENT, your local-first AI assistant. I manage your projects, tasks, Google reminders, Gmail, phone SMS/notifications, live currency conversions, and coding workflows."),
+    _make_sample("Thanks, that really helped!", "Anytime, sir. Let me know whenever you need the next command executed."),
+    _make_sample("How do I stay focused while coding?", "Pick one high-priority task, mute non-urgent notifications, and work in a 45-minute uninterrupted sprint followed by a 5-minute break."),
+    # --- Additional Coding & Debugging ---
+    _make_sample(
+        "How do I fix CORS errors in FastAPI?",
+        "Add `CORSMiddleware` from `fastapi.middleware.cors` with explicit `allow_origins` matching your frontend URL, `allow_methods`, and `allow_headers`.",
+    ),
+    _make_sample(
+        "Write a JavaScript debounce helper for search inputs.",
+        "```js\nfunction debounce(fn, delay = 250) {\n  let timer;\n  return (...args) => {\n    clearTimeout(timer);\n    timer = setTimeout(() => fn(...args), delay);\n  };\n}\n```",
+    ),
 ]
 
 
