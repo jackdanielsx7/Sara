@@ -1,0 +1,156 @@
+"""Persistent backend worker that triggers due reminders & executes background jobs even when UI is closed."""
+
+from __future__ import annotations
+
+import threading
+import time
+from datetime import datetime, timedelta, timezone
+from typing import Any
+
+from app.db import Database, utc_now
+from app.services.phone_bridge import push_to_ntfy_if_configured, record_phone_event
+
+IST = timezone(timedelta(hours=5, minutes=30))
+
+
+def send_windows_notification(title: str, message: str) -> None:
+    """Show a native Windows toast notification without blocking the scheduler loop."""
+    def _notify() -> None:
+        try:
+            from win10toast import ToastNotifier
+
+            toaster = ToastNotifier()
+            toaster.show_toast(title[:64], message[:240], duration=6, threaded=False)
+        except Exception:
+            pass
+
+    threading.Thread(target=_notify, daemon=True, name="sara-win-toast").start()
+
+
+class BackgroundScheduler:
+    """Runs continuously in the backend to fire reminders and scheduled tasks independent of browser tabs."""
+
+    def __init__(self, db: Database, agent: Any, poll_seconds: float = 10.0) -> None:
+        self.db = db
+        self.agent = agent
+        self.poll_seconds = poll_seconds
+        self._stop_event = threading.Event()
+        self._thread: threading.Thread | None = None
+
+    def start(self) -> None:
+        if self._thread is not None and self._thread.is_alive():
+            return
+        self._stop_event.clear()
+        self._thread = threading.Thread(target=self._loop, daemon=True, name="sara-bg-scheduler")
+        self._thread.start()
+
+    def stop(self) -> None:
+        self._stop_event.set()
+        if self._thread is not None:
+            self._thread.join(timeout=2.0)
+
+    def _loop(self) -> None:
+        while not self._stop_event.is_set():
+            try:
+                self.tick_once()
+            except Exception:
+                pass
+            self._stop_event.wait(self.poll_seconds)
+
+    def tick_once(self) -> dict[str, int]:
+        """Process any due reminders and scheduled background jobs right now."""
+        now_ist = datetime.now(IST)
+        triggered_reminders = self._process_due_reminders(now_ist)
+        executed_jobs = self._process_due_jobs(now_ist)
+        return {"reminders_triggered": triggered_reminders, "jobs_executed": executed_jobs}
+
+    def _process_due_reminders(self, now_ist: datetime) -> int:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT id, title, remind_at FROM reminders WHERE status = 'pending' ORDER BY remind_at ASC LIMIT 25"
+            ).fetchall()
+
+        count = 0
+        for r in rows:
+            try:
+                due_dt = datetime.fromisoformat(str(r["remind_at"]).replace("Z", "+00:00"))
+                if due_dt.tzinfo is None:
+                    due_dt = due_dt.replace(tzinfo=IST)
+            except ValueError:
+                continue
+
+            if due_dt <= now_ist:
+                with self.db.connect() as conn:
+                    cur = conn.execute(
+                        "UPDATE reminders SET status = 'triggered' WHERE id = ? AND status = 'pending'",
+                        (r["id"],),
+                    )
+                    if cur.rowcount == 0:
+                        continue
+                count += 1
+                msg = f"Reminder: {r['title']}"
+                self.db.log_activity("reminder.triggered", msg, {"reminder_id": r["id"]})
+                send_windows_notification("SARA AGENT Reminder", r["title"])
+                ntfy_ok = push_to_ntfy_if_configured(self.db, "SARA AGENT Reminder", r["title"])
+                record_phone_event(
+                    self.db,
+                    direction="outbound",
+                    channel="notification",
+                    body=r["title"],
+                    title="SARA AGENT Reminder",
+                    status="sent" if ntfy_ok else "queued",
+                )
+        return count
+
+    def _process_due_jobs(self, now_ist: datetime) -> int:
+        with self.db.connect() as conn:
+            rows = conn.execute(
+                "SELECT * FROM scheduled_jobs WHERE status = 'pending' ORDER BY run_at ASC LIMIT 10"
+            ).fetchall()
+
+        count = 0
+        for job in rows:
+            try:
+                due_dt = datetime.fromisoformat(str(job["run_at"]).replace("Z", "+00:00"))
+                if due_dt.tzinfo is None:
+                    due_dt = due_dt.replace(tzinfo=IST)
+            except ValueError:
+                continue
+
+            if due_dt > now_ist:
+                continue
+
+            with self.db.connect() as conn:
+                conn.execute("UPDATE scheduled_jobs SET status = 'running' WHERE id = ?", (job["id"],))
+
+            try:
+                res = self.agent.handle_chat(user_message=job["command_text"])
+                reply = (res.get("reply") or "Completed.")[:1000]
+                interval = int(job["interval_mins"] or 0)
+                if interval > 0:
+                    next_run = (now_ist + timedelta(minutes=interval)).replace(microsecond=0).isoformat()
+                    next_status = "pending"
+                else:
+                    next_run = job["run_at"]
+                    next_status = "completed"
+
+                with self.db.connect() as conn:
+                    conn.execute(
+                        """
+                        UPDATE scheduled_jobs
+                        SET status = ?, run_at = ?, last_run_at = ?, last_result = ?
+                        WHERE id = ?
+                        """,
+                        (next_status, next_run, utc_now(), reply, job["id"]),
+                    )
+                self.db.log_activity("job.executed", f"Background job '{job['name']}' ran", {"job_id": job["id"]})
+                send_windows_notification(f"SARA Task: {job['name']}", reply)
+                push_to_ntfy_if_configured(self.db, f"SARA Task: {job['name']}", reply)
+                count += 1
+            except Exception as exc:
+                with self.db.connect() as conn:
+                    conn.execute(
+                        "UPDATE scheduled_jobs SET status = 'failed', last_run_at = ?, last_result = ? WHERE id = ?",
+                        (utc_now(), str(exc)[:500], job["id"]),
+                    )
+        return count

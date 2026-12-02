@@ -328,6 +328,35 @@ class JarvisTestSuite(unittest.TestCase):
         self.assertIn("8450.0", res.json()["reply"])
         self.assertEqual(res.json()["tool_events"][0]["tool_name"], "convert_currency")
 
+    def test_persistent_backend_scheduler_reminders_and_jobs(self) -> None:
+        # Create a past-due reminder & a past-due background job
+        rem = self.client.post(
+            "/api/reminders",
+            json={"title": "Take stretch break", "remind_at": "2020-01-01T09:00:00+05:30"},
+        ).json()
+        job = self.client.post(
+            "/api/jobs",
+            json={"name": "Briefing Check", "command_text": "List my projects", "run_at": "2020-01-01T09:00:00+05:30"},
+        ).json()
+
+        with (
+            patch("app.services.scheduler.send_windows_notification"),
+            patch("app.llm.OllamaClient.chat", side_effect=RuntimeError("offline")),
+        ):
+            summary = self.app.state.scheduler.tick_once()
+
+        self.assertEqual(summary["reminders_triggered"], 1)
+        self.assertEqual(summary["jobs_executed"], 1)
+
+        rems = self.client.get("/api/reminders").json()
+        triggered = next(r for r in rems if r["id"] == rem["id"])
+        self.assertEqual(triggered["status"], "triggered")
+
+        jobs = self.client.get("/api/jobs").json()
+        done_job = next(j for j in jobs if j["id"] == job["id"])
+        self.assertEqual(done_job["status"], "completed")
+        self.assertIn("Active Projects", done_job["last_result"])
+
 
 if __name__ == "__main__":
     unittest.main()

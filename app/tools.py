@@ -327,6 +327,23 @@ OLLAMA_TOOLS_SCHEMA: list[dict[str, Any]] = [
             },
         },
     },
+    {
+        "type": "function",
+        "function": {
+            "name": "schedule_background_job",
+            "description": "Schedule a persistent background task or recurring job that runs even when the UI is closed.",
+            "parameters": {
+                "type": "object",
+                "properties": {
+                    "name": {"type": "string"},
+                    "command_text": {"type": "string"},
+                    "run_at": {"type": "string"},
+                    "interval_mins": {"type": "integer"},
+                },
+                "required": ["name", "command_text"],
+            },
+        },
+    },
 ]
 
 CONFIRM_REQUIRED_TOOLS = {"delete_task", "archive_project", "send_email", "send_sms_message"}
@@ -737,6 +754,23 @@ class ToolExecutor:
                 "converted": round(amount * rate, 2),
                 "updated_utc": data.get("time_last_update_utc", ""),
             }
+
+        if tool_name == "schedule_background_job":
+            name = str(args["name"]).strip()
+            cmd = str(args["command_text"]).strip()
+            run_at = parse_remind_at(cmd, explicit_iso=args.get("run_at"))
+            interval = int(args.get("interval_mins", 0))
+            with self.db.connect() as conn:
+                cur = conn.execute(
+                    """
+                    INSERT INTO scheduled_jobs (name, command_text, run_at, interval_mins, status, created_at)
+                    VALUES (?, ?, ?, ?, 'pending', ?)
+                    """,
+                    (name, cmd, run_at, interval, utc_now()),
+                )
+                jid = cur.lastrowid
+            self.db.log_activity("job.scheduled", f"Scheduled background job '{name}' for {run_at}")
+            return {"id": jid, "name": name, "run_at": run_at, "interval_mins": interval, "status": "pending"}
 
         raise ValueError(f"Unknown tool: {tool_name}")
 

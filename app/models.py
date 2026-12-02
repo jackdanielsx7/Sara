@@ -170,6 +170,13 @@ class PhoneSendRequest(BaseModel):
     ntfy_topic_url: str | None = None
 
 
+class ScheduledJobCreate(BaseModel):
+    name: str = Field(..., min_length=1, max_length=120)
+    command_text: str = Field(..., min_length=1, max_length=2000)
+    run_at: str | None = None
+    interval_mins: int = Field(default=0, ge=0, le=10080)
+
+
 class HabitCreate(BaseModel):
     name: str = Field(..., min_length=1, max_length=120)
     target_cadence: str = "daily"

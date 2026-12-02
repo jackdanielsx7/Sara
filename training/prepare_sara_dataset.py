@@ -169,6 +169,12 @@ CORE_SARA_EXAMPLES: list[dict[str, Any]] = [
         "Write a JavaScript debounce helper for search inputs.",
         "```js\nfunction debounce(fn, delay = 250) {\n  let timer;\n  return (...args) => {\n    clearTimeout(timer);\n    timer = setTimeout(() => fn(...args), delay);\n  };\n}\n```",
     ),
+    _make_sample(
+        "Schedule a background job to check my open tasks in 10 minutes",
+        "Scheduled persistent background job #2 for 10 minutes from now. It will run even if the browser tab is closed.",
+        {"name": "schedule_background_job", "arguments": {"name": "Check open tasks", "command_text": "List my open tasks in 10 mins"}},
+        {"id": 2, "name": "Check open tasks", "status": "pending"},
+    ),
 ]
 
 

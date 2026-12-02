@@ -19,9 +19,11 @@ from app.models import (
     ChatRequest,
     HabitCreate,
     MemoryCreate,
+    ScheduledJobCreate,
     SettingsUpdate,
 )
 from app.services.briefing import build_daily_briefing, parse_and_store_brain_dump
+from app.services.reminders import parse_remind_at
 
 router = APIRouter(prefix="/api", tags=["assistant"])
 
@@ -344,6 +346,41 @@ def security_status() -> dict[str, Any]:
             "Local-only CORS origin lock",
             "Sliding-window rate limiter on AI, Voice & Google routes",
             "Payload size guard & Workspace path sandbox",
-            "Human-in-the-loop approval gate for destructive/email actions",
+            "Human-in-the-loop approval gate for destructive/email/SMS actions",
+            "Persistent backend background scheduler (runs even when UI is closed)",
         ],
     }
+
+
+@router.get("/jobs")
+def list_scheduled_jobs(request: Request) -> list[dict[str, Any]]:
+    with request.app.state.db.connect() as conn:
+        rows = conn.execute("SELECT * FROM scheduled_jobs ORDER BY id DESC LIMIT 30").fetchall()
+    return [dict(r) for r in rows]
+
+
+@router.post("/jobs", status_code=201)
+def create_scheduled_job(payload: ScheduledJobCreate, request: Request) -> dict[str, Any]:
+    db = request.app.state.db
+    run_at = parse_remind_at(payload.command_text, explicit_iso=payload.run_at)
+    now = utc_now()
+    with db.connect() as conn:
+        cur = conn.execute(
+            """
+            INSERT INTO scheduled_jobs (name, command_text, run_at, interval_mins, status, created_at)
+            VALUES (?, ?, ?, ?, 'pending', ?)
+            """,
+            (payload.name.strip(), payload.command_text.strip(), run_at, payload.interval_mins, now),
+        )
+        row = conn.execute("SELECT * FROM scheduled_jobs WHERE id = ?", (cur.lastrowid,)).fetchone()
+    db.log_activity("job.scheduled", f"Scheduled background job '{payload.name.strip()}' for {run_at}")
+    return dict(row)
+
+
+@router.delete("/jobs/{job_id}")
+def delete_scheduled_job(job_id: int, request: Request) -> dict[str, Any]:
+    with request.app.state.db.connect() as conn:
+        cur = conn.execute("DELETE FROM scheduled_jobs WHERE id = ?", (job_id,))
+        if cur.rowcount == 0:
+            raise HTTPException(status_code=404, detail="Job not found")
+    return {"deleted": True, "id": job_id}

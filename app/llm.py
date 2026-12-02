@@ -402,6 +402,17 @@ class JarvisAgent:
             lines = "\n".join(f"- **#{r['id']}** {r['title']} (`{r['remind_at']}`)" for r in rems)
             return f"**Upcoming Reminders:**\n{lines}", events
 
+        if lower.startswith(("schedule task", "schedule job", "run in background")):
+            cmd = re.sub(r"^(?:schedule task|schedule job|run in background)\s*:?\s*", "", text, flags=re.IGNORECASE).strip()
+            res = self.tool_executor.invoke(
+                "schedule_background_job",
+                {"name": cmd[:45] or "Background Task", "command_text": cmd or "Show daily briefing"},
+                conversation_id=conv_id,
+            )
+            events.append(res)
+            j = res["output"]
+            return f"Scheduled persistent background job **#{j['id']}** (`{j['name']}`) for `{j['run_at']}` — it will run even if you close the browser.", events
+
         if lower.startswith(("remind me", "set reminder", "reminder:")):
             dump = parse_and_store_brain_dump(self.db, self.memory_service, text, default_project_id=project_id)
             rems = dump.get("reminders_created", [])

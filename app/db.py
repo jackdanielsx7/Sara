@@ -196,6 +196,20 @@ CREATE TABLE IF NOT EXISTS phone_messages (
 );
 
 CREATE INDEX IF NOT EXISTS idx_phone_messages_dir ON phone_messages(direction, channel, id);
+
+CREATE TABLE IF NOT EXISTS scheduled_jobs (
+    id INTEGER PRIMARY KEY AUTOINCREMENT,
+    name TEXT NOT NULL,
+    command_text TEXT NOT NULL,
+    run_at TEXT NOT NULL,
+    interval_mins INTEGER NOT NULL DEFAULT 0,
+    status TEXT NOT NULL DEFAULT 'pending' CHECK (status IN ('pending', 'running', 'completed', 'failed')),
+    last_run_at TEXT,
+    last_result TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
+CREATE INDEX IF NOT EXISTS idx_scheduled_jobs_due ON scheduled_jobs(status, run_at);
 """
 
 

@@ -20,6 +20,7 @@ from app.net import close_client
 from app.routers import assistant, google, phone, projects, sections
 from app.security import ALLOWED_LOCAL_ORIGINS, SecurityShieldMiddleware
 from app.services.memory import MemoryService
+from app.services.scheduler import BackgroundScheduler
 from app.tools import ToolExecutor
 
 
@@ -67,9 +68,11 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     memory_service = MemoryService(db)
     tool_executor = ToolExecutor(db, memory_service)
     agent = JarvisAgent(db, memory_service, tool_executor)
+    scheduler = BackgroundScheduler(db, agent, poll_seconds=10.0)
 
     @asynccontextmanager
     async def lifespan(_: FastAPI) -> Iterator[None]:
+        scheduler.start()
         # Warm the models in the background so startup is instant but the first
         # prompt is not a cold 5-15s model load.
         if settings.prewarm_models:
@@ -88,6 +91,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
         try:
             yield
         finally:
+            scheduler.stop()
             close_client()
 
     application = FastAPI(
@@ -108,6 +112,7 @@ def create_app(db_path: Path | None = None) -> FastAPI:
     application.state.memory_service = memory_service
     application.state.tool_executor = tool_executor
     application.state.agent = agent
+    application.state.scheduler = scheduler
 
     application.include_router(projects.router)
     application.include_router(assistant.router)
